@@ -1,0 +1,109 @@
+# Technical notes
+
+## Approach
+
+The game's own `Celeste.exe` and `FNA.dll` run on Mono for ARM, translated to machine code ahead of time. FNA sends all graphics through
+the native library FNA3D, so replacing that one library is enough; the C# interface does not need rewriting. FMOD and SDL2 are replaced
+in the same way.
+
+- The repository contains no game code, decompiled source, art, maps or audio.
+- Nothing from the game is run on the computer. The compiler reads the assembly, and the patch tools change a copy of it.
+- The build uses the DRM-free Linux build only. It does not get around Steam checks.
+
+## Device
+
+- SigmaStar SSD202D, two Cortex-A7 cores, 128 MB of RAM of which about 85 MB are free at the start, no usable GPU
+- 640x480 screen. Gameplay is 320x180, shown at exactly twice the size (640x360) with black bars. The interface is made for 1920x1080,
+  shown at exactly one third.
+- Swap is a file on the SD card, so memory that does not fit is slow to come back
+- Onion preloads `libpadsp.so` into every app; `app/start.sh` unsets `LD_PRELOAD` before starting Mono
+
+## Art
+
+- `tools/convert_textures.py` and `tools/texconv.c` store art as tiles of 64x64 pixels, with palettes where that loses nothing. Gameplay art
+  keeps its size, interface art is stored at 1/3, end screens at 1/2 and the mountain at 1/4. Original coordinates stay valid.
+- `tools/patch_loader.py` changes the packaged `Celeste.exe` so that `.data` and `.png` files go through FNA's image loader. Those files hold
+  a reference to the `.mtx` art, which `libFNA3D` maps from the card.
+- Fonts and interface: letters and sprites were one pixel apart on their sheets, so shrinking mixed neighbours. They now have space between them.
+
+## Speed
+
+Frame times on the device in chapter 3:
+
+| Build | Most rooms | Heaviest rooms |
+|---|---|---|
+| 10 | 42 to 50 ms | |
+| 11 | 30 to 36 ms | 40 to 45 ms |
+| 12 | 18 to 24 ms | 35 to 41 ms |
+| 13 | 17 to 24 ms | not measured on its own |
+
+What made the difference:
+
+- Drawing runs on a second thread, and the game thread helps while it waits. A third thread copies the picture to the screen.
+- Build 11: scenery is drawn in whole pieces instead of tile by tile (`runtime/MiyooTiles.cs`, `Miyoo_SetGrid`).
+- SpriteBatch declares its vertices as single bytes, and each byte was copied with its own function call: about a sixth of the game thread's time. Now it is one copy.
+- Blending took half of the render thread. Rows of fewer than 8 pixels, such as the dust's, went channel by channel; they now go by whole pixels. Small turned sprites are read, faded and blended in one pass. Light subtraction and light shapes have their own fast paths.
+- A clear is only noted, and skipped when the next draw covers the target (`pending` in `runtime/raster.h`). A whole copy shares the pixels until one side changes (`users`). Clears took 9% of the render thread, and the blur makes 4 copies per frame.
+- `tools/patch_game.cs` turns 571 `foreach` loops over lists into counted loops (three calls into shared generic code per item before) and makes component lists look for waiting changes only when there are any. `tests/LoopsTest.cs` compares changed and unchanged loops.
+- `runtime/MiyooView.cs`: pictures and decorations outside the screen are not sent to the renderer, and the player is no longer looked up in a table by each object (185 places).
+- Each layer knows which part of it is used (`bounded`, `part` in `runtime/raster.h`), so a nearly empty HUD is no longer blended over the whole screen.
+- `app/start.sh` makes Linux read 32 KB instead of 128 KB around each missing page while the game runs. A read of 128 KB took about 7 ms and pushed other code out of memory.
+- `profile.txt` counts what runs after a slow frame once more, as `game-slow` and `render-slow`.
+- Menus: the mountain's billboards rewrote a fixed vertex buffer every frame, which forced the picture to be finished each time. Such buffers now count as dynamic.
+- From the seventh build: one map in memory at a time (`tools/patch_game.cs`), one language, background fetch of swapped memory, lower swappiness, the mountain drawn in pieces (`FNA3D_SPLIT=0` turns that off).
+
+Optimisations should help the whole game, not single rooms or chapters.
+
+What remains or did not work:
+
+- Freezes that remain (0.1 to 1.1 s, one of 3 s on entering a chapter) come with 20 to 450 card reads: data loaded for the first time and code that Linux dropped.
+- Mono still translates some functions on first use. `--aot=full` and `hybrid` do not help.
+- Locking the game's code in memory, and reading back lists of recently used pages, caused longer freezes.
+
+`profile.txt` lists the functions that ran most. The kernel samples less often than asked, so read it as shares, not as seconds. `SYMBOLS=FOLDER ./build.sh ...`
+keeps libraries with function names, and `tests/profile.py` uses them to name the functions in the profile.
+
+## Audio
+
+- `tools/banks.py` reads the FMOD banks of the user's copy to the last byte. `tools/convert_audio.py` turns them into `events.bin` (977 events, 1.8 MB) and, with vgmstream and `tools/audioconv.c`, `sounds.bin` (4,645 sounds, 32 kHz 4-bit ADPCM, 641 MB).
+- `runtime/audio.c` implements the FMOD Studio calls the game makes: timelines, loops, jumps with conditions, parameters, layers, fades, random choices, nested events, snapshots, buses, volume groups, 3D position, equalisers, compressors with sidechains, echo and a simple reverb. The other calls stay silent stand-ins.
+- Memory: 3.25 MB of sound pages and the event file, both locked. A reader thread fetches 16 KB pages; the game never waits for the card.
+- `runtime/player.c` is a separate process, because Onion's `libpadsp.so` needs the system's C library. If it stops or does not answer for 10 s, it is started again, up to 10 times, and the log says why.
+- `libpadsp.so` crashes a program whose first opened file is `/dev/dsp` (it calls a pointer it has not looked up yet). The player opens `/dev/null` first. Reproduced and checked with the real library on emulated ARM and a stand-in for the audio server.
+- The strength of a snapshot is a percentage. Until the twelfth build automation multiplied it by 100, so 61 gradual fades were switches, such as the music near the PICO-8 console in chapter 3. In the original the music fades out there too, over about 90 pixels.
+- Fixed in the fourteenth build: three ways in which a sound could be lost until the next start. The first was found by playing, and the music now stays on the device too; the others were found by the tests.
+  - Loops that play on their own time but fade by the place on the timeline (`play.at`) used the time since they began. The music of the clean-up part of chapter 3 (`lvl3/clean`) went silent after one to two minutes and stayed so.
+  - An event whose last sound ended exactly at its loop point was taken for finished: the first music of Farewell after 200 s.
+  - An event stopped while paused never ended, and any snapshot in it stayed active.
+  - `tests/audio_test.c` plays the long loops for minutes, and starts, pauses and stops random events and checks that nothing is left.
+- `--audio-24khz` and `--audio-mono` make the sound smaller: 641 MB full, 481 MB at 24 kHz, 335 MB mono, 252 MB both. The event file says which rate it is, and the mixer follows.
+- A sound chosen by a random group plays into the group's bus. Until the ninth build about 1,700 of them went straight to the output, 5 to 36 dB too loud and without distance (the birds at the start of chapter 3). The test now checks for this.
+- Known differences: the chorus on the music bus is left out, reverb is simpler, the order of snapshots and the curves of fades are partly guesses.
+- `no_sound.txt` in the game's folder turns sound off. `./build.sh --no-audio` leaves it out. Computers with ARM processors cannot convert sound yet.
+- Log lines start with `AUDIO`: load of the sound thread, blocks that came too late, card times.
+- Test: `tests/run.sh GAME_DIR AUDIO_DIR`. `tests/audio_test.c` also saves any event as a WAV file.
+
+## Input
+
+- Vibration: motor on GPIO 48, on or off only, so weak effects become pulses. Follows the game's own setting.
+- Button pictures: A/B and X/Y show the Miyoo's letters, and shoulders show L1, L2, R1, R2. The controls themselves are unchanged.
+- Leaving the game: Mono unloaded our libraries while their threads ran, which could crash. They are now linked with `nodelete`.
+
+## Still missing
+
+Distortion, colour grading, fog, blending between the two mountain textures, and linear filtering.
+
+## Build
+
+`tools/downloads.json` pins every download by version and checksum: Zig, QEMU, Mono for ARM, the C# compiler, Mono.Cecil and vgmstream.
+The zip puts the game in `Roms/PORTS/Games/Celeste`, a shortcut in `Shortcuts/Action` and an icon, made from the user's copy, in `Imgs`.
+Saves from the earlier place, `App/Celeste/home`, are copied at the first start.
+
+`tests/run.sh` covers the renderer and the sound player. The C# tests (`LoopsTest`, `TilesTest`, `FnaTest`, `GcTest`) are run by hand with Mono.
+
+## Prior art
+
+- PortMaster lists the full game for aarch64 with a Mono 6.12 runtime. The Miyoo Mini needs a 32-bit build, much less memory and software
+  rendering, so that port cannot be used directly.
+- `ccleste-wii` is a Wii port of Celeste Classic, the small PICO-8 game.
+- `steward-fu/sdl2` provides SDL2 for the Miyoo Mini.
