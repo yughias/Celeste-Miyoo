@@ -1,0 +1,2 @@
+# The build runs on Linux and the scripts on the Miyoo: keep Unix line ends everywhere
+* text=auto eol=lf

@@ -1,0 +1,24 @@
+# Build output and downloaded tools
+/dist/
+/downloads/
+__pycache__/
+*.pyc
+
+# Never commit anything from the game: everyone supplies their own copy
+[Cc]eleste*/
+Content/
+*.exe
+*.dll
+*.pdb
+*.so
+*.so.*
+*.xnb
+*.bank
+*.data
+*.meta
+*.mtx
+*.zip
+
+# Files the game writes on the Miyoo
+log.txt
+profile.txt
