@@ -13,9 +13,11 @@
 enum { T = 64, N = T * T, HEAD = 20, RUN = 640 };
 typedef struct { texture *t; int tile; unsigned used; } slot_t;
 typedef struct { uint8_t empty[T], opaque[T]; } mark_t; /* per cached tile and row: one bit for every 8 pixels */
-static struct { slot_t *slots; uint32_t *pool; mark_t *marks; unsigned tick; } C[CACHES];
+static struct { slot_t *slots; uint32_t *pool; mark_t *marks; unsigned tick, frame, now, before; } C[CACHES]; /* now, before: tick when this frame and the last began */
+static unsigned frame;
+void raster_next_frame(void) { __atomic_fetch_add(&frame, 1, __ATOMIC_RELAXED); }
 static int nslots;
-unsigned raster_tile_loads;
+unsigned raster_tile_loads, raster_tiles_used;
 
 int raster_init(size_t bytes) {
     if (C[0].pool) return 1;
@@ -33,7 +35,10 @@ static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v;
 /* files hold 0xAARRGGBB */
 static inline uint32_t swap_rb(uint32_t c) { return (c & 0xff00ff00u) | (c >> 16 & 255) | (c & 255) << 16; }
 
-static void decode_tile(const texture *t, int i, uint32_t *out) {
+static void mark_tile(const uint32_t *p, mark_t *m);
+
+/* One tile of a file, and which parts of it are clear or solid */
+static void decode_tile(const texture *t, int i, uint32_t *out, mark_t *m) {
     const uint8_t *e = t->map + HEAD + i * 8, *b = t->map + rd32(e);
     uint32_t kind = rd32(e + 4), pal[256];
     if (kind == 1) {
@@ -41,10 +46,48 @@ static void decode_tile(const texture *t, int i, uint32_t *out) {
         for (int k = 0; k < N; k++) out[k] = c;
     } else if (kind == 2) {
         for (int k = 0; k < 16; k++) pal[k] = swap_rb(rd32(b + k * 4));
+#ifdef __ARM_NEON
+        uint8x16x4_t planes = vld4q_u8((const uint8_t *)pal);
+        uint8x8x2_t look[4];
+        for (int c = 0; c < 4; c++) look[c] = (uint8x8x2_t){{vget_low_u8(planes.val[c]), vget_high_u8(planes.val[c])}};
+        const uint8_t *in = b + 64;
+        for (int y = 0; y < T; y++) {
+            int e = 0, o = 0;
+            for (int x = 0; x < T / 16; x++, in += 8, out += 16) {
+                uint8x8_t v = vld1_u8(in);
+                uint8x8x2_t two = vzip_u8(vand_u8(v, vdup_n_u8(15)), vshr_n_u8(v, 4));
+                for (int h = 0; h < 2; h++) {
+                    uint8x8x4_t q;
+                    for (int c = 0; c < 4; c++) q.val[c] = vtbl2_u8(look[c], two.val[h]);
+                    vst4_u8((uint8_t *)(out + h * 8), q);
+                    uint64_t any = vget_lane_u64(vreinterpret_u64_u8(vorr_u8(vorr_u8(q.val[0], q.val[1]), vorr_u8(q.val[2], q.val[3]))), 0);
+                    uint64_t alpha = vget_lane_u64(vreinterpret_u64_u8(q.val[3]), 0);
+                    e |= !any << (x * 2 + h);
+                    o |= (alpha == ~0ull) << (x * 2 + h);
+                }
+            }
+            m->empty[y] = e;
+            m->opaque[y] = o;
+        }
+        return;
+#else
         for (int k = 0; k < N / 2; k++) { out[k * 2] = pal[b[64 + k] & 15]; out[k * 2 + 1] = pal[b[64 + k] >> 4]; }
+#endif
     } else if (kind == 3) {
         for (int k = 0; k < 256; k++) pal[k] = swap_rb(rd32(b + k * 4));
-        for (int k = 0; k < N; k++) out[k] = pal[b[1024 + k]];
+        const uint8_t *in = b + 1024;
+        for (int y = 0; y < T; y++) {
+            int e = 0, o = 0;
+            for (int x = 0; x < 8; x++) {
+                uint32_t any = 0, all = 0xffffffffu;
+                for (int k = 0; k < 8; k++) { uint32_t c = *out++ = pal[*in++]; any |= c; all &= c; }
+                e |= !any << x;
+                o |= (all >> 24 == 255) << x;
+            }
+            m->empty[y] = e;
+            m->opaque[y] = o;
+        }
+        return;
     } else if (kind == 4) {
         for (int k = 0; k < N; k++) out[k] = swap_rb(rd32(b + k * 4));
     } else
@@ -54,10 +97,10 @@ static void decode_tile(const texture *t, int i, uint32_t *out) {
             r = r << 3 | r >> 2; g = g << 2 | g >> 4; l = l << 3 | l >> 2;
             out[k] = a << 24 | (l > a ? a : l) << 16 | (g > a ? a : g) << 8 | (r > a ? a : r);
         }
+    mark_tile(out, m);
 }
 
-static void mark_tile(int c, int s) {
-    const uint32_t *p = C[c].pool + (size_t)s * N;
+static void mark_tile(const uint32_t *p, mark_t *m) {
     for (int y = 0; y < T; y++) {
         int e = 0, o = 0;
         for (int b = 0; b < 8; b++) {
@@ -66,8 +109,8 @@ static void mark_tile(int c, int s) {
             e |= !any << b;
             o |= (all >> 24 == 255) << b;
         }
-        C[c].marks[s].empty[y] = e;
-        C[c].marks[s].opaque[y] = o;
+        m->empty[y] = e;
+        m->opaque[y] = o;
     }
 }
 
@@ -95,29 +138,46 @@ static void compose_tile(const texture *t, int i, int c, uint32_t *out) {
         }
 }
 
+/* The place for a new tile. When a frame needs more tiles than there is room for, the one unused for longest is the next
+ * one needed: replacing it, every tile was loaded in every frame. Then the best to replace is one drawn a moment ago, which
+ * is not needed until the next frame. The last few stay, as several sprites often take turns with the same tiles. */
+enum { RECENT = 24 };
+static int place(int c) {
+    const slot_t *slots = C[c].slots;
+    unsigned tick = C[c].tick, now = tick - C[c].now, before = tick - C[c].before, most = 0, least = ~0u; /* as ages */
+    int oldest = 0, drawn = -1;
+    for (int k = 0; k < nslots; k++) {
+        if (!slots[k].t) return k;
+        unsigned age = tick - slots[k].used;
+        if (age >= most) { most = age; oldest = k; }
+        if (age >= RECENT && age < least) { least = age; drawn = k; }
+    }
+    return most < before && least < now ? drawn : oldest;
+}
+
 /* NULL for an empty tile */
 static const uint32_t *get_tile(texture *t, int i, int c) {
     static uint32_t made[CACHES][N];
     if (t->cells ? !t->from || !t->filled[i] : !rd32(t->map + HEAD + i * 8 + 4)) return NULL;
     slot_t *slots = C[c].slots;
     int s = t->slot[c * t->tiles + i];
+    unsigned f = __atomic_load_n(&frame, __ATOMIC_RELAXED);
+    if (C[c].frame != f) { C[c].before = C[c].now; C[c].now = C[c].tick; C[c].frame = f; }
     if (s < 0) {
         if (t->cells) compose_tile(t, i, c, made[c]); /* first, as it may need places in the cache itself */
-        s = 0;
-        for (int k = 0; k < nslots; k++) {
-            if (!slots[k].t) { s = k; break; }
-            if (C[c].tick - slots[k].used > C[c].tick - slots[s].used) s = k;
-        }
+        s = place(c);
         if (slots[s].t) slots[s].t->slot[c * slots[s].t->tiles + slots[s].tile] = -1;
-        if (t->cells) memcpy(C[c].pool + (size_t)s * N, made[c], N * 4);
-        else decode_tile(t, i, C[c].pool + (size_t)s * N);
-        mark_tile(c, s);
+        uint32_t *to = C[c].pool + (size_t)s * N;
+        if (t->cells) { memcpy(to, made[c], N * 4); mark_tile(to, &C[c].marks[s]); }
+        else decode_tile(t, i, to, &C[c].marks[s]);
         __atomic_store_n(&t->cached, 1, __ATOMIC_RELAXED);
         __atomic_fetch_add(&raster_tile_loads, 1, __ATOMIC_RELAXED);
         slots[s].t = t;
         slots[s].tile = i;
         t->slot[c * t->tiles + i] = s;
+        slots[s].used = C[c].now - 1;
     }
+    if ((int)(slots[s].used - C[c].now) <= 0) __atomic_fetch_add(&raster_tiles_used, 1, __ATOMIC_RELAXED); /* first use in this frame */
     slots[s].used = ++C[c].tick;
     return C[c].pool + (size_t)s * N;
 }
@@ -174,10 +234,11 @@ static uint32_t average(const uint32_t *p, int row) {
 void texture_mips(texture *t) {
     int w = t->sw, h = t->sh;
     if (t->mip[0] || !t->map || w > 1024 || h > 1024 || w < 128 || h < 128 || w & (w - 1) || h & (h - 1)) return;
+    mark_t unused;
     uint32_t *a = malloc((size_t)w * h), *b = malloc((size_t)w * h / 4), tile[N]; /* w / 2 * h / 2 * 4 bytes, then a quarter of that */
     if (!a || !b) { free(a); free(b); return; }
     for (int i = 0; i < t->tiles; i++) {
-        if (rd32(t->map + HEAD + i * 8 + 4)) decode_tile(t, i, tile);
+        if (rd32(t->map + HEAD + i * 8 + 4)) decode_tile(t, i, tile, &unused);
         else memset(tile, 0, sizeof tile);
         uint32_t *to = a + (size_t)(i / (w / T)) * (T / 2) * (w / 2) + i % (w / T) * (T / 2);
         for (int y = 0; y < T / 2; y++)

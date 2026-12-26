@@ -48,6 +48,9 @@ What made the difference:
 - `runtime/MiyooView.cs`: pictures and decorations outside the screen are not sent to the renderer, and the player is no longer looked up in a table by each object (185 places).
 - Each layer knows which part of it is used (`bounded`, `part` in `runtime/raster.h`), so a nearly empty HUD is no longer blended over the whole screen.
 - `app/start.sh` makes Linux read 32 KB instead of 128 KB around each missing page while the game runs. A read of 128 KB took about 7 ms and pushed other code out of memory.
+- Art is unpacked in tiles of 64x64 pixels, and each drawing thread keeps 256 of them. Large rooms with many layers (chapter 2) need more. The tile
+  unused for longest was replaced, which is always the next one needed, so about 300 tiles were unpacked in every frame: 40% of the render thread.
+  Now such a frame replaces tiles it has just finished with (`place` in `runtime/raster.c`). The log says how many tiles were `loaded of` those used.
 - `profile.txt` counts what runs after a slow frame once more, as `game-slow` and `render-slow`.
 - Menus: the mountain's billboards rewrote a fixed vertex buffer every frame, which forced the picture to be finished each time. Such buffers now count as dynamic.
 - From the seventh build: one map in memory at a time (`tools/patch_game.cs`), one language, background fetch of swapped memory, lower swappiness, the mountain drawn in pieces (`FNA3D_SPLIT=0` turns that off).

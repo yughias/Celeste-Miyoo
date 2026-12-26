@@ -32,6 +32,8 @@ P
 export STRIPES=$t/stripes.ref
 fx=()
 if [ $# -gt 0 ]; then fx=("$1"/Content/Effects/*.xnb); fi
+tiles=("$t/pattern.mtx" "$t/stripes.mtx")
+if [ $# -gt 0 ]; then "$t/texconv" "$1/Content/Graphics/Atlases/Gameplay0.data" "$t/atlas.mtx"; tiles=("$t/atlas.mtx" "${tiles[@]}"); fi
 src="runtime/fna3d.c runtime/raster.c tests/fna3d_test.c"
 echo "== PC, with memory checks"
 gcc -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment -Wall -Wextra $src -o "$t/pc" -lm -lpthread
@@ -84,6 +86,8 @@ for check in address,undefined thread; do
     gcc -std=gnu11 -g -O1 -fsanitize=$check -fno-sanitize=alignment -Wall -Wextra runtime/fna3d.c runtime/raster.c tests/grid_test.c -o "$t/grid" -lm -lpthread
     grid "$check" setarch -R "$t/grid"
 done
+gcc -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment -Wall -Wextra tests/tile_test.c -o "$t/tiles" -lm
+ASAN_OPTIONS=detect_leaks=0 "$t/tiles" "${tiles[@]}"
 if [ $# -gt 1 ]; then
     echo "== sound"
     gcc -std=gnu11 -O2 -Wall -Wextra runtime/player.c -o "$t/player" -lm
@@ -104,5 +108,7 @@ if [ -n "$zig" ] && command -v qemu-arm-static > /dev/null; then
     "$zig" cc -target arm-linux-musleabihf -mcpu=cortex_a7 -std=gnu11 -O3 -static -Wall -Wextra runtime/fna3d.c runtime/raster.c tests/scene_test.c -o "$t/scene-arm" -lm -lpthread
     scene qemu-arm-static -cpu cortex-a7 "$t/scene-arm"
     "$zig" cc -target arm-linux-musleabihf -mcpu=cortex_a7 -std=gnu11 -O3 -static -Wall -Wextra runtime/fna3d.c runtime/raster.c tests/grid_test.c -o "$t/grid-arm" -lm -lpthread
+    "$zig" cc -target arm-linux-musleabihf -mcpu=cortex_a7 -std=gnu11 -O3 -static -Wall -Wextra tests/tile_test.c -o "$t/tiles-arm" -lm
+    qemu-arm-static -cpu cortex-a7 "$t/tiles-arm" "${tiles[@]}"
     grid ARM qemu-arm-static -cpu cortex-a7 "$t/grid-arm"
 fi

@@ -150,7 +150,7 @@ static struct {
 
 /* Timing, reported every REPORT frames to show where the time goes */
 enum { REPORT = 300, SCENE_MS = 12 };
-static struct { double draw, clear, show, game, wait, last, frame_max; unsigned frames, polys, draws, tiles, slow, shared, scenes; } S;
+static struct { double draw, clear, show, game, wait, last, frame_max; unsigned frames, polys, draws, tiles, tiles_used, slow, shared, scenes; } S;
 static double now_ms(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -352,11 +352,12 @@ static void report_frame(double show_start, const job *j) {
     draw_before = S.draw;
     tiles_before = raster_tile_loads;
     faults_before = reads;
+    raster_next_frame();
     if (++S.frames < REPORT) return;
     double n = S.frames;
     fprintf(stderr, "FRAMES %u: %.1f ms each, worst %.0f, over 36 ms: %u | game %.1f, waiting or helping %.1f | draw %.1f clear %.1f screen %.1f | "
-            "draws %.0f (%.0f shared) polys %.0f tiles %.1f, 3D pictures %u | %ld MB free, %ld MB used, %ld MB swapped, code in memory %zu KB, dropped %zu KB (%ld reads), %zu KB fetched back\n", G.frames, total / n, S.frame_max, S.slow, S.game / n, S.wait / n, S.draw / n, S.clear / n, S.show / n,
-            S.draws / n, S.shared / n, (G.polys - S.polys) / n, (raster_tile_loads - S.tiles) / n, S.scenes, free_mb(),
+            "draws %.0f (%.0f shared) polys %.0f tiles %.1f loaded of %.0f, 3D pictures %u | %ld MB free, %ld MB used, %ld MB swapped, code in memory %zu KB, dropped %zu KB (%ld reads), %zu KB fetched back\n", G.frames, total / n, S.frame_max, S.slow, S.game / n, S.wait / n, S.draw / n, S.clear / n, S.show / n,
+            S.draws / n, S.shared / n, (G.polys - S.polys) / n, (raster_tile_loads - S.tiles) / n, (raster_tiles_used - S.tiles_used) / n, S.scenes, free_mb(),
             proc_value("/proc/self/status", "VmRSS:") / 1024, proc_value("/proc/self/status", "VmSwap:") / 1024,
             __atomic_load_n(&K.kb, __ATOMIC_RELAXED), __atomic_load_n(&K.lost, __ATOMIC_RELAXED), __atomic_load_n(&K.reads, __ATOMIC_RELAXED), __atomic_load_n(&K.back, __ATOMIC_RELAXED));
     report_costs(n);
@@ -366,6 +367,7 @@ static void report_frame(double show_start, const job *j) {
     S.last = last;
     S.polys = G.polys;
     S.tiles = raster_tile_loads;
+    S.tiles_used = raster_tiles_used;
     total = 0;
 }
 

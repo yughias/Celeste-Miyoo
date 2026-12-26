@@ -55,6 +55,7 @@ typedef struct {
 
 enum { CACHES = 2 };
 int raster_init(size_t cache_bytes); /* size of each cache */
+void raster_next_frame(void); /* the tile caches choose what to replace by what this frame and the last one used */
 texture *texture_new(int w, int h, int scale);
 texture *texture_map(const char *path);
 void texture_free(texture *t);
@@ -80,5 +81,5 @@ void raster_tri3(const draw_state *s, const vertex *v);
 int raster_covers(const draw_state *s, const vertex *v, int n, int r0, int r1);
 /* Write one depth value over the pixels raster_poly would draw. */
 void raster_fill_depth(const draw_state *s, const vertex *v, int n, float z);
-extern unsigned raster_tile_loads;
+extern unsigned raster_tile_loads, raster_tiles_used; /* used: counted once per frame, and again for each load */
 #endif
