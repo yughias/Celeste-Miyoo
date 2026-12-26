@@ -1,0 +1,254 @@
+[
+ {
+  "use": "runtime",
+  "file": "mono-runtime-sgen_6.8.0.105+dfsg-3.3+deb12u1_armhf.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/mono-runtime-sgen_6.8.0.105+dfsg-3.3+deb12u1_armhf.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/mono-runtime-sgen_6.8.0.105+dfsg-3.3+deb12u1_armhf.deb"
+  ],
+  "size": 1462596,
+  "sha256": "f418bac6ab6b3edfa80bd98af34b6a3685d10cd5d64b45fc7e6e95f3e19770cf"
+ },
+ {
+  "use": "runtime",
+  "file": "mono-runtime-common_6.8.0.105+dfsg-3.3+deb12u1_armhf.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/mono-runtime-common_6.8.0.105+dfsg-3.3+deb12u1_armhf.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/mono-runtime-common_6.8.0.105+dfsg-3.3+deb12u1_armhf.deb"
+  ],
+  "size": 877768,
+  "sha256": "620e5f63e7fb52e51e65b85437ff679adad5204ea2af0d127e5ba376fe2521fd"
+ },
+ {
+  "use": "runtime",
+  "file": "libc6_2.36-9+deb12u14_armhf.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.36-9+deb12u14_armhf.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/g/glibc/libc6_2.36-9+deb12u14_armhf.deb"
+  ],
+  "size": 2146016,
+  "sha256": "758c68b92654747025b48476a45c315bf16df1321224abdd9be672bfd120be45"
+ },
+ {
+  "use": "runtime",
+  "file": "libgcc-s1_12.2.0-14+deb12u1_armhf.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/g/gcc-12/libgcc-s1_12.2.0-14+deb12u1_armhf.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/g/gcc-12/libgcc-s1_12.2.0-14+deb12u1_armhf.deb"
+  ],
+  "size": 36464,
+  "sha256": "f58562bf01efd6112b914182147ee149e0d4c90869046e31844da8803669eeb3"
+ },
+ {
+  "use": "runtime",
+  "file": "zlib1g_1.2.13.dfsg-1_armhf.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/z/zlib/zlib1g_1.2.13.dfsg-1_armhf.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/z/zlib/zlib1g_1.2.13.dfsg-1_armhf.deb"
+  ],
+  "size": 73844,
+  "sha256": "b52fcc443085ff9c676648b4d0fc97cd31b8f119bdd4e7534e50b6e9386502ba"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-corlib4.5-dll_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-corlib4.5-dll_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-corlib4.5-dll_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 1252956,
+  "sha256": "ecda3d084bb92ead24db7aabdfc854bdc19ebeda0668ab4070782c431cdb16d5"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 804324,
+  "sha256": "73710cff9cfd72487d331374fa63cfdd578336a0366a41efe42a5d5167edc60c"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system-core4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system-core4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system-core4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 304888,
+  "sha256": "c180273d8e81067743fd954856b8f2cbef00fe17b41382f67c4037138e99e96b"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system-xml4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system-xml4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system-xml4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 818052,
+  "sha256": "e3d18722c0a04c700e04fabb1046aa81eec4150576184ca6ade2cc9a6ca2846b"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system-xml-linq4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system-xml-linq4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system-xml-linq4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 59884,
+  "sha256": "f6be3cb4ae19aaf992fad94a48eab96d2af8eeefb68a07ffcb901137ee10f5d5"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system-configuration4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system-configuration4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system-configuration4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 57332,
+  "sha256": "48a6e72626e3daeb7e2669b35e6d8e90b2f00a1ecb46f74330d4d532d2ac7f9a"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system-numerics4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system-numerics4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system-numerics4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 51148,
+  "sha256": "b2054518bf7e6e081d7d8035b445c36e7fd6a7553868c224ed36f48ea7ee2820"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system-security4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system-security4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system-security4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 116336,
+  "sha256": "43429aa1a3894b19a8b1dfb00952ecdcc3cc8e871d41ce48d52432be0e502233"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-security4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-security4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-security4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 97764,
+  "sha256": "01de33208da150c2942c447777c82bb3361358420eaab9f6179060172c85c34a"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system-data4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system-data4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system-data4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 581000,
+  "sha256": "9f836c76c54d0ae87a30ae3058c66cb753964894d8174155db93e7594b86145d"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system-runtime-serialization4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system-runtime-serialization4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system-runtime-serialization4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 252904,
+  "sha256": "82199a1f979e42bd74ea1f7b7b952674ea87f9dfb69c4e702959b4a3d002a519"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-system-drawing4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-system-drawing4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-system-drawing4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 152108,
+  "sha256": "a927f0889f92b98671d41dfb5791f0e96a410acdbd32963043fbecaf121a61bb"
+ },
+ {
+  "use": "runtime",
+  "file": "libmono-posix4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-posix4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-posix4.0-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 84700,
+  "sha256": "8e470fa35e2ab4e3c33564e748bbd1a0eac66f475772229275eda2a9a93de3cc"
+ },
+ {
+  "use": "compiler",
+  "file": "mono-mcs_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/mono-mcs_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/mono-mcs_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 541688,
+  "sha256": "d12bf19c5ac020229183f0d2241dd5bb04af7e5c4e0952db7e0970b729fca1cb"
+ },
+ {
+  "use": "compiler",
+  "file": "libmono-cecil-private-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/m/mono/libmono-cecil-private-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/m/mono/libmono-cecil-private-cil_6.8.0.105+dfsg-3.3+deb12u1_all.deb"
+  ],
+  "size": 200956,
+  "sha256": "73fb4d8c2d3a18cf139959f9fd80e86641b999e9a7a6ffdd8626c046cb7937c7"
+ },
+ {
+  "use": "qemu",
+  "machine": "x86_64",
+  "file": "qemu-user-static_7.2+dfsg-7+deb12u18+b3_amd64.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/q/qemu/qemu-user-static_7.2+dfsg-7+deb12u18+b3_amd64.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/q/qemu/qemu-user-static_7.2+dfsg-7+deb12u18+b3_amd64.deb"
+  ],
+  "size": 62603724,
+  "sha256": "c3e3ba2bd87f8c5b9a5da5ef21b5a3b82d7c63b89dd448d9ddaa4eabc5b6e402"
+ },
+ {
+  "use": "qemu",
+  "machine": "aarch64",
+  "file": "qemu-user-static_7.2+dfsg-7+deb12u18+b3_arm64.deb",
+  "urls": [
+   "https://deb.debian.org/debian/pool/main/q/qemu/qemu-user-static_7.2+dfsg-7+deb12u18+b3_arm64.deb",
+   "https://snapshot.debian.org/archive/debian/20261215T000000Z/pool/main/q/qemu/qemu-user-static_7.2+dfsg-7+deb12u18+b3_arm64.deb"
+  ],
+  "size": 56490396,
+  "sha256": "e420c417c12b42ca774795b62888d5388da0e08c1ef263dea1490e5ce4e32a0b"
+ },
+ {
+  "use": "zig",
+  "machine": "x86_64",
+  "file": "zig-x86_64-linux-0.14.1.tar.xz",
+  "urls": [
+   "https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz"
+  ],
+  "size": 49086504,
+  "sha256": "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c"
+ },
+ {
+  "use": "zig",
+  "machine": "aarch64",
+  "file": "zig-aarch64-linux-0.14.1.tar.xz",
+  "urls": [
+   "https://ziglang.org/download/0.14.1/zig-aarch64-linux-0.14.1.tar.xz"
+  ],
+  "size": 44954692,
+  "sha256": "f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b"
+ },
+ {
+  "use": "vgmstream",
+  "machine": "x86_64",
+  "file": "vgmstream-linux-r2168.zip",
+  "urls": [
+   "https://github.com/vgmstream/vgmstream/releases/download/r2168/vgmstream-linux.zip"
+  ],
+  "size": 3545186,
+  "sha256": "2dfdfddda68e0e36e62f20dc050a4e45f4bc3318c7efeadf8a063df646d57c84"
+ }
+]
