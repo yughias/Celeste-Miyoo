@@ -192,6 +192,61 @@ int main(int argc, char **argv) {
         FMOD_Studio_EventInstance_Release(in);
         tick();
     }
+    /* Four parts hand over to each other between the sections of this music. While a section repeats, its one part goes on at full level. */
+    FMOD_Studio_System_GetEvent(sys, "event:/music/lvl3/clean", &d);
+    FMOD_Studio_EventDescription_CreateInstance(d, &in);
+    FMOD_Studio_EventInstance_Start(in);
+    for (int section = 1, before = -1; section <= 4; section++) {
+        int part = -1, wrong = 0;
+        FMOD_Studio_EventInstance_SetParameterValue(in, "progress", section);
+        for (int i = 0; i < 60 * sample_rate / N; i++) {
+            tick();
+            if (i < 30 * sample_rate / N) continue;
+            for (int k = 0; k < PLAYS; k++) {
+                if (!P[k].live || P[k].locked) continue;
+                if (P[k].db > -0.5f) { if (part < 0) part = P[k].row; wrong += P[k].row != part; }
+                else wrong += P[k].db > -70 || P[k].row == part;
+            }
+        }
+        if (wrong || part < 0 || part == before) { printf("section %d of lvl3/clean does not keep its own part: %d\n", section, wrong); bad++; }
+        before = part;
+    }
+    FMOD_Studio_EventInstance_Stop(in, 1);
+    FMOD_Studio_EventInstance_Release(in);
+    tick();
+    /* A line of dialogue goes through several jumps before its first sound, also inside another event: the voice must not come late or never. */
+    static const char *speakers[] = {"event:/char/dialogue/madeline", "event:/char/dialogue/madeline_mirror", "event:/char/dialogue/theo_webcam", "event:/char/dialogue/oshiro"};
+    for (int s = 0; s < 4; s++)
+        for (int face = 1; face <= 8; face++) {
+            int first = -1;
+            FMOD_Studio_System_GetEvent(sys, speakers[s], &d);
+            FMOD_Studio_EventDescription_CreateInstance(d, &in);
+            FMOD_Studio_EventInstance_SetParameterValue(in, "dialogue_portrait", face);
+            FMOD_Studio_EventInstance_Start(in);
+            for (int i = 0; i < sample_rate / N && first < 0; i++) { energy = 0; tick(); if (energy > 1e-3) first = i * N * 1000 / sample_rate; }
+            if (first < 0 || first > 100) { printf("%s, face %d: first sound after %d ms\n", speakers[s], face, first); bad++; }
+            FMOD_Studio_EventInstance_Stop(in, 1);
+            FMOD_Studio_EventInstance_Release(in);
+            for (int i = 0; i < 40; i++) tick();
+        }
+    /* Events inside another follow its parameters. */
+    FMOD_Studio_System_GetEvent(sys, "event:/music/lvl9/main", &d);
+    FMOD_Studio_EventDescription_CreateInstance(d, &in);
+    FMOD_Studio_EventInstance_Start(in);
+    for (int v = 1; v >= 0; v--) {
+        int inner = 0, wrong = 0;
+        FMOD_Studio_EventInstance_SetParameterValue(in, "layer1", v);
+        for (int i = 0; i < 5 * sample_rate / N; i++) tick();
+        for (int k = 0; k < INSTANCES; k++) {
+            if (!I[k].used || !I[k].parent) continue;
+            for (int q = 0; q < I[k].e->params.n; q++)
+                if (!strcmp(D.text + D.param[I[k].e->params.at + q].name, "layer1")) { inner++; wrong += I[k].now[q] != v; }
+        }
+        if (!inner || wrong) { printf("%d of %d events inside lvl9/main do not follow layer1 = %d\n", wrong, inner, v); bad++; }
+    }
+    FMOD_Studio_EventInstance_Stop(in, 1);
+    FMOD_Studio_EventInstance_Release(in);
+    tick();
     /* Anything started, paused, stopped and let go in any order leaves nothing behind, no snapshot either. */
     void *held[60] = {0}, *bus = NULL;
     FMOD_Studio_System_GetBus(sys, "bus:/gameplay_sfx", &bus);

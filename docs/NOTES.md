@@ -76,6 +76,9 @@ keeps libraries with function names, and `tests/profile.py` uses them to name th
   - An event whose last sound ended exactly at its loop point was taken for finished: the first music of Farewell after 200 s.
   - An event stopped while paused never ended, and any snapshot in it stayed active.
   - `tests/audio_test.c` plays the long loops for minutes, and starts, pauses and stops random events and checks that nothing is left.
+- Several jumps can follow each other at once: a line of dialogue picks its section by the portrait, then the length of its first syllable, then the syllable. They are all taken in the same mixer step; taking one per step made voices start half a second late or not at all.
+- A parameter that an event shares with an event inside it is one parameter: the inner one follows (`lvl9/main`, the mirror and webcam voices, cassette previews).
+- An instrument's own fade is a curve over the event's timeline, not over the time since the instrument began: wherever the two differ, the curve starts exactly at the instrument's place. Before that was known, the parts of `lvl3/clean` changed over in the middle of its loops.
 - `--audio-24khz` and `--audio-mono` make the sound smaller: 641 MB full, 481 MB at 24 kHz, 335 MB mono, 252 MB both. The event file says which rate it is, and the mixer follows.
 - A sound chosen by a random group plays into the group's bus. Until the ninth build about 1,700 of them went straight to the output, 5 to 36 dB too loud and without distance (the birds at the start of chapter 3). The test now checks for this.
 - Known differences: the chorus on the music bus is left out, reverb is simpler, the order of snapshots and the curves of fades are partly guesses.

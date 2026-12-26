@@ -23,7 +23,7 @@ TABLES = {
     "point": "fffi",            # x, y, shape, 1 for a step
     "curve": "ii",              # points
     "mapping": "ii",            # points
-    "control": "ii",            # parameter of the event or -1 for the timeline or -2 for time since the instrument began, curve
+    "control": "ii",            # parameter of the event or -1 for the timeline or -2 for an instrument's own fade, curve
     "modulator": "iffffffffff",  # 0 envelope (initial, peak, sustain, attack, hold, decay, release, shapes), 1 random (amount)
     "property": "iiiiiii",      # index, method, mapping, controls, modulators
     "bus": "iiffiiiiiiii",      # name, output, volume, pitch, effects before the fader, after, properties, order, VCAs
@@ -32,7 +32,7 @@ TABLES = {
     # kind, sound or event, volume, pitch, loops, flags, chance, delay from, to, seek percent, intensity, trim, output,
     # properties, entries, play order, most at once, wait from, to, parameters
     "entry": "if",              # instrument, weight
-    "stub": "if",               # parameter, value
+    "stub": "ifi",              # parameter of the nested event, value, parameter of this event that it follows or -1
     "box": "iii",               # instrument, start, length
     "zone": "iiff",             # instrument, parameter, start, length
     "jump": "iiiiiiifiiiii",    # start, end, destination, conditions, quantization unit, multiplier, chance, priority, loop, length, fade in, out
@@ -90,7 +90,7 @@ class Writer:
             head += struct.pack("<II", at + len(body), len(self.rows[k]))
             body += data
         head += struct.pack("<II", at + len(body), len(self.text))
-        path.write_bytes(b"CMA2" + struct.pack("<II", len(TABLES), rate) + head + body + bytes(self.text))
+        path.write_bytes(b"CMA3" + struct.pack("<II", len(TABLES), rate) + head + body + bytes(self.text))
 
 
 class Converter:
@@ -153,7 +153,7 @@ class Converter:
             mapping = self.w.many("mapping", [self.w.many("point", [(x, y, 0.0, 0) for x, y in self.n[p.mapping].points], True)], True)[0]
             controls = []
             for c in p.controllers:
-                source = sources.get(c, -2)  # not listed anywhere: a fade over the instrument's own time
+                source = sources.get(c, -2)  # not listed anywhere: an instrument's own fade, over the event's timeline if it is on it
                 if source == -2 and self.n[c].owner != node.id or source == -2 and node.kind not in ("wave", "multi", "scatter", "event_instrument"):
                     self.notes["automation without a source"] += 1
                 else:
@@ -264,7 +264,11 @@ class Converter:
                 self.notes["nested event missing"] += 1
             else:
                 slots = {l: k for k, l in enumerate(self.slots[x.event])}
-                stubs = w.many("stub", [(slots[p], v) for _, p, v in x.stubs if p in slots])
+                # The same parameter in both events is one: the nested event follows. Others can be automated, as property 2000 + parameter.
+                stubs = w.many("stub", [(slots[p], v, self.slot.get(p, -1)) for _, p, v in x.stubs if p in slots])
+                linked = {k: 2000 + slots[p] for k, p, _ in x.stubs if p in slots}
+                for p in x.props:
+                    p.index = linked.get(p.index, p.index)
         else:
             self.notes[f"instrument {x.kind} left out"] += 1
             kind = 4
@@ -330,6 +334,7 @@ class Converter:
         buses = self.buses(local, self.sources, rows, bus_ref, {})
         effects = (first_effect, len(w.rows["effect"]) - first_effect)
         self.done = {}
+        self.slot = {l.parameter: k for k, l in enumerate(layouts)}
         boxes = [[(self.instrument(i), start, length) for i, start, length in sorted(x, key=lambda b: b[1])] for x in (t.boxes, t.locked)]
         zones = w.many("zone", [(self.instrument(i), k, start, length) for k, l in enumerate(layouts) for i, start, length in l.boxes])
         slot = {l.parameter: k for k, l in enumerate(layouts)}

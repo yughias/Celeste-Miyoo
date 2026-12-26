@@ -49,6 +49,7 @@ typedef struct { int32_t kind; list numbers, props; int32_t target; float level;
 typedef struct { int32_t kind, what; float volume, pitch; int32_t loops, flags; float chance, delay[2], seek, intensity; int32_t trim, out;
                  list props, entries; int32_t mode, most; float low, high; list stubs; } instrument_t;
 typedef struct { int32_t row; float weight; } entry_t;
+typedef struct { int32_t row; float value; int32_t from; } stub_t; /* a parameter of a nested event; from: the parameter here that it follows, or -1 */
 typedef struct { int32_t row, start, len; } box_t;
 typedef struct { int32_t row, par; float start, len; } zone_t;
 typedef struct { int32_t start, end, to; list conditions; int32_t unit, times; float chance; int32_t priority, loop, length, in, out; } jump_t;
@@ -63,12 +64,12 @@ typedef struct { int32_t name; float volume; } vca_t;
 static struct {
     const sound_t *sound; const float *number; const point_t *point; const list *curve, *mapping; const control_t *control;
     const modulator_t *modulator; const property_t *property; const bus_t *bus; const effect_t *effect; const instrument_t *instrument;
-    const entry_t *entry; const entry_t *stub; const box_t *box; const zone_t *zone; const jump_t *jump; const condition_t *condition;
+    const entry_t *entry; const stub_t *stub; const box_t *box; const zone_t *zone; const jump_t *jump; const condition_t *condition;
     const param_t *param; const tempo_t *tempo; const int32_t *sustain; const event_t *event; const snapshot_t *snapshot;
     const change_t *change; const vca_t *vca; const char *text;
 } D;
 static const int sizes[] = {sizeof(sound_t), 4, sizeof(point_t), 8, 8, sizeof(control_t), sizeof(modulator_t), sizeof(property_t), sizeof(bus_t),
-    sizeof(effect_t), sizeof(instrument_t), sizeof(entry_t), sizeof(entry_t), sizeof(box_t), sizeof(zone_t), sizeof(jump_t), sizeof(condition_t),
+    sizeof(effect_t), sizeof(instrument_t), sizeof(entry_t), sizeof(stub_t), sizeof(box_t), sizeof(zone_t), sizeof(jump_t), sizeof(condition_t),
     sizeof(param_t), sizeof(tempo_t), 4, sizeof(event_t), sizeof(snapshot_t), sizeof(change_t), sizeof(vca_t), 1};
 enum { TABLES = sizeof sizes / sizeof *sizes, T_EVENT = 20, T_BUS = 8, T_EFFECT = 9, T_INSTRUMENT = 10, T_VCA = 23 };
 static int count[TABLES];
@@ -87,7 +88,7 @@ typedef struct play {
     int row, live, children, loops, box, locked, zone, voice, waiting, last, out, left; /* left: the timeline has passed the end of its box */
     instance *child;
     double t;                /* time since it began */
-    double at;               /* for what is on the timeline itself: the cursor's place in its box, or the last one before it left */
+    double at;               /* for what is on the timeline itself: the cursor's place, or the last one inside its box */
     double rel;              /* time since its release began, or -1 */
     double delay, spawn;
     float db, pitch;
@@ -338,7 +339,7 @@ static float automate(const owner *o, list props, int index, float base) {
         for (int k = 0; k < p->controls.n; k++) {
             const control_t *c = D.control + p->controls.at + k;
             float x = c->source >= 0 ? (o->in ? o->in->now[c->source] : 0) : c->source == -1 ? (o->in ? (float)o->in->pos : 0)
-                    : o->p ? (float)(o->p->box < 0 || (o->p->up && !o->p->locked) ? o->p->t * 48000 : o->p->up ? o->in->pos - D.box[o->p->box].start : o->p->at) : 0;
+                    : o->p ? (float)(o->p->box < 0 || (o->p->up && !o->p->locked) ? o->p->t * 48000 : o->p->up ? o->in->pos : o->p->at) : 0;
             float v = curve(D.curve[c->curve], x);
             v = curve(D.mapping[p->mapping], v);
             if (index == 3 && p->method == 4) v *= 0.01f; /* a snapshot's strength is in percent: a share of it, not a multiple */
@@ -477,6 +478,16 @@ static void begin_entry(play *p) {
     begin(p->in, e[k].row, p, p->box, p->locked, -1, 0);
 }
 
+/* A nested event is where the outer one is, and follows its parameters */
+static void lead_child(play *p, instance *c) {
+    owner o = {p->in, p, p->t, p->rel, p->seed};
+    for (int i = 0; i < p->d->stubs.n; i++) {
+        const stub_t *s = D.stub + p->d->stubs.at + i;
+        if (s->row < c->e->params.n && s->row < 24) c->want[s->row] = automate(&o, p->d->props, 2000 + s->row, s->from >= 0 && s->from < 24 ? p->in->now[s->from] : s->value);
+    }
+    c->x = p->in->x; c->y = p->in->y; c->z = p->in->z;
+}
+
 /* The delay is over: make it sound */
 static void start_play(play *p) {
     const instrument_t *d = p->d;
@@ -507,11 +518,8 @@ static void start_play(play *p) {
     else if (d->what >= 0) {
         instance *c = create(d->what, p->in, p->out, p);
         if (!c) return;
-        for (int i = 0; i < d->stubs.n; i++) {
-            const entry_t *s = D.stub + d->stubs.at + i;
-            if (s->row < c->e->params.n) c->want[s->row] = c->now[s->row] = s->weight;
-        }
-        c->x = p->in->x; c->y = p->in->y; c->z = p->in->z;
+        lead_child(p, c);
+        memcpy(c->now, c->want, sizeof c->now);
         if (!start_instance(c)) { c->used = 0; return; }
         c->owner = p;
         if (p->locked) c->pos = p->in->pos - D.box[p->box].start;
@@ -539,15 +547,15 @@ static void step_play(play *p, double dt) {
         if (p->voice >= 0) V[p->voice].wait += (int)(rest * sample_rate);
     }
     if (p->box >= 0 && !p->up) { /* a sound that plays on its own time still fades by the cursor's place, however often that loops */
-        double at = p->in->pos - D.box[p->box].start;
-        if (at >= 0 && at < D.box[p->box].len) p->at = at;
-        else if (at >= 0 && at < D.box[p->box].len + 2 * step_time * 8) p->at = D.box[p->box].len;
+        double pos = p->in->pos, from = D.box[p->box].start, to = from + D.box[p->box].len, near = 2 * step_time * 8;
+        if (pos > from - near && pos < to + near) p->at = pos < from ? from : pos > to ? to : pos;
     }
     owner o = {p->in, p, p->t, p->rel, p->seed};
     p->db = (p->up ? p->up->db : 0) + automate(&o, d->props, 0, d->volume);
     p->pitch = (p->up ? p->up->pitch : 0) + automate(&o, d->props, 1, d->pitch);
     float fade = automate(&o, d->props, 4, 1); /* fades at the ends of an instrument, and between neighbours over a parameter */
     if (fade < 1) p->db += fade > 1e-4f ? 20 * log10f(fade) : -80;
+    if (d->kind == 3 && p->child) lead_child(p, p->child);
     if (d->kind == 3 && p->child) p->child->intensity = clampf(automate(&o, d->props, 3, d->intensity) * 0.01f, 0, 1);
     int alive = p->voice >= 0 || p->children > 0 || p->child || p->waiting;
     if (d->kind == 1 && !p->children && p->loops && p->rel < 0) {
@@ -710,12 +718,12 @@ static play *active_box(instance *in, int box) {
     return NULL;
 }
 
-static void enter(instance *in, double a, double b, float speed) {
+static void enter(instance *in, double step, double a, double b, float speed) { /* step: where this mixer step began, for the delay */
     for (int which = 0; which < 2; which++) {
         list l = which ? in->e->locked : in->e->boxes;
         for (int i = l.at; i < l.at + l.n; i++)
             if (D.box[i].start >= a && D.box[i].start < b && (which || !active_box(in, i))) /* after a jump, one may be going on */
-                begin(in, D.box[i].row, NULL, i, which, -1, which ? 0 : (int)((D.box[i].start - a) * (sample_rate / 48000.0) / speed));
+                begin(in, D.box[i].row, NULL, i, which, -1, which ? 0 : (int)((D.box[i].start - step) * (sample_rate / 48000.0) / speed));
     }
 }
 
@@ -748,7 +756,7 @@ static void moved(instance *in, double to, int slow) {
     for (int which = 0; which < 2; which++) {
         list l = which ? in->e->locked : in->e->boxes;
         for (int i = l.at; i < l.at + l.n; i++)
-            if (D.box[i].start < in->pos && in->pos < (double)D.box[i].start + D.box[i].len && !active_box(in, i)) begin(in, D.box[i].row, NULL, i, which, -1, 0);
+            if (D.box[i].start < to && to < (double)D.box[i].start + D.box[i].len && !active_box(in, i)) begin(in, D.box[i].row, NULL, i, which, -1, 0);
     }
 }
 
@@ -820,18 +828,18 @@ static void step_instance(instance *in) {
         }
         if (!in->begun) moved(in, in->pos, 0);
         /* jumps */
-        double a = in->pos, b = a + move;
+        double a = in->pos, b = a + move, from = a; /* from: what lies before it has been dealt with */
         for (int i = e->sustain.at; i < e->sustain.at + e->sustain.n; i++)
             if (D.sustain[i] >= a && D.sustain[i] < b && !in->cues) { b = a; move = 0; }
             else if (D.sustain[i] >= a && D.sustain[i] < b) in->cues--;
-        int in_region = 0;
-        for (int i = e->jumps.at; i < e->jumps.at + e->jumps.n; i++) {
+        int in_region = 0, hops = 0;
+        for (int i = e->jumps.at; i < e->jumps.at + e->jumps.n; i++) { /* sorted by priority */
             const jump_t *j = D.jump + i;
             int region = j->end > j->start;
-            if (region ? b <= j->start || a >= j->end : j->start < a - 24000 || j->start >= b + 48000 * 3) continue;
+            if (region ? b <= j->start || from >= j->end : j->start < from - 24000 || j->start >= b + 48000 * 3) continue;
             if (region) in_region |= in->region == i;
-            double at = region ? next_beat(in, j, a > j->start ? a : j->start) : j->start;
-            if (at >= b + 1 || at < a) {
+            double at = region ? next_beat(in, j, from > j->start ? from : j->start) : j->start;
+            if (at >= b + 1 || at < from) {
                 /* soon: have the sound at the destination ready */
                 if (at >= b && at < b + 48000 * 2.5 && holds(in, j->conditions))
                     for (int k = 0; k < PLAYS; k++)
@@ -843,16 +851,17 @@ static void step_instance(instance *in) {
                 continue;
             }
             if (at >= b || (region && in->region == i) || !holds(in, j->conditions) || (j->chance < 100 && frand() * 100 >= j->chance)) continue;
-            enter(in, a, at, speed);
+            enter(in, a, from, at, speed);
             in->pos = j->to - (at - a);
             in->region = region && j->to >= j->start && j->to < j->end ? i : -1;
             in_region = 1;
             moved(in, j->to, j->length > 0 ? (int)fmin(j->length / (double)step_time, 250) : 0);
-            a = in->pos; b = a + move;
-            break;
+            a = in->pos; b = a + move; from = j->to;
+            if (++hops == 8) break;
+            i = e->jumps.at - 1; /* another jump may begin right where this one ends: the voices choose what to say that way */
         }
         if (!in_region) in->region = -1;
-        enter(in, a, b, speed);
+        enter(in, a, from, b, speed);
         /* leave boxes that end; keep locked sounds in step with the timeline */
         for (int i = 0; i < PLAYS; i++) {
             play *p = &P[i];
@@ -1540,7 +1549,7 @@ static int load(const char *folder) {
     while (got < st.st_size && (n = read(fd, d + got, st.st_size - got)) > 0) got += n;
     close(fd);
     const uint32_t *h = (const uint32_t *)(void *)d;
-    if (got != st.st_size || memcmp(d, "CMA2", 4) || h[1] != TABLES - 1 || (h[2] != 32000 && h[2] != 24000)) { munmap(d, st.st_size); return 0; }
+    if (got != st.st_size || memcmp(d, "CMA3", 4) || h[1] != TABLES - 1 || (h[2] != 32000 && h[2] != 24000)) { munmap(d, st.st_size); return 0; }
     sample_rate = h[2];
     step_time = N * 48000.0 / sample_rate;
     const void **t = (const void **)&D;
