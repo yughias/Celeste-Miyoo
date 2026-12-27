@@ -192,6 +192,35 @@ int main(int argc, char **argv) {
         FMOD_Studio_EventInstance_Release(in);
         tick();
     }
+    /* Where a timeline goes back, what is locked to it goes on, also if a sound ends at that very moment: at each loop, from several places. */
+    int loops_ = 0;
+    for (int e = 0; e < events; e++) {
+        const event_t *v = D.event + e;
+        int lost = 0;
+        for (int j = v->jumps.at; j < v->jumps.at + v->jumps.n && v->locked.n; j++) {
+            if (!D.jump[j].loop || D.jump[j].conditions.n || D.jump[j].start < 96000 || D.jump[j].to >= D.jump[j].start) continue;
+            for (int k = 0; k < 12; k++) {
+                FMOD_Studio_EventDescription_CreateInstance((void *)(uintptr_t)v, &in);
+                FMOD_Studio_EventInstance_SetTimelinePosition(in, D.jump[j].start / 48 - 200 - k * 7);
+                FMOD_Studio_EventInstance_Start(in);
+                for (int i = 0; i < sample_rate / N; i++) tick();
+                instance *at_ = get(in);
+                for (int i = v->locked.at; at_ && at_->state == PLAYING && i < v->locked.at + v->locked.n; i++) {
+                    const instrument_t *q = D.instrument + D.box[i].row;
+                    double from = at_->pos - D.box[i].start;
+                    if (from < 9600 || from > D.box[i].len - 9600. || q->chance < 100 || q->kind) continue;
+                    if (q->loops >= 0 && from * (sample_rate / 48000.) + q->trim > D.sound[q->what].samples - 4800) continue;
+                    lost += !active_box(at_, i);
+                }
+                loops_++;
+                FMOD_Studio_EventInstance_Stop(in, 1);
+                FMOD_Studio_EventInstance_Release(in);
+                tick();
+            }
+        }
+        if (lost) { printf("%s loses %d sounds where it loops\n", D.text + v->name, lost); bad++; }
+    }
+    if (loops_ < 100) { printf("only %d loops tried\n", loops_); bad++; }
     /* Four parts hand over to each other between the sections of this music. While a section repeats, its one part goes on at full level. */
     FMOD_Studio_System_GetEvent(sys, "event:/music/lvl3/clean", &d);
     FMOD_Studio_EventDescription_CreateInstance(d, &in);

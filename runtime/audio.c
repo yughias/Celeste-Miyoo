@@ -138,7 +138,7 @@ static pthread_mutex_t lock;
 static _Atomic int running;
 static int silent = 1, dirty = 1;
 static uint8_t *last_entry; /* what each list of alternatives played last, for all copies of an event */
-static struct { unsigned steps, late, waits, voices; double work; } stat_;
+static struct { unsigned steps, late, waits, voices; float peak; double work; } stat_;
 
 static float frand(void) {
     random_state ^= random_state << 13; random_state ^= random_state >> 17; random_state ^= random_state << 5;
@@ -712,9 +712,17 @@ static double next_beat(instance *in, const jump_t *j, double t) { /* bars only:
     return from + ceil((t - from) / bar - 1e-6) * bar;
 }
 
+/* Has it nothing left to sound? The next step removes it. Many loops end exactly where their sounds do, so a jump often finds such ones. */
+static int over(const play *p) {
+    if (p->waiting || p->voice >= 0 || p->child || p->d->kind == 2 || (p->d->kind == 1 && p->loops)) return 0;
+    for (int i = 0; i < PLAYS && p->children; i++) if (P[i].live && P[i].up == p && !over(&P[i])) return 0;
+    return 1;
+}
+
 /* Start what begins between two moments of the timeline */
 static play *active_box(instance *in, int box) {
-    for (int i = 0; i < PLAYS; i++) if (P[i].live && P[i].in == in && !P[i].up && P[i].box == box && P[i].rel < 0 && !P[i].left) return &P[i];
+    for (int i = 0; i < PLAYS; i++)
+        if (P[i].live && P[i].in == in && !P[i].up && P[i].box == box && P[i].rel < 0 && !P[i].left && !over(&P[i])) return &P[i];
     return NULL;
 }
 
@@ -1398,6 +1406,7 @@ static void mix_step(int16_t *out) {
     static float limit = 1;
     float peak = 0;
     for (int i = 0; i < N * 2; i++) peak = fmaxf(peak, fabsf(master[i]));
+    if (peak > stat_.peak) stat_.peak = peak;
     float to = peak > 0.98f ? 0.98f / peak : 1, from = limit;
     limit = to < limit ? to : limit + (to - limit) * 0.04f;
     if (limit < from) from = limit; /* loud parts must not pass before the gain is down */
@@ -1523,8 +1532,8 @@ static void *sound_thread(void *a) {
         send_out(out, &next);
         if (w > report) {
             pthread_mutex_lock(&pages_lock);
-            printf("AUDIO load %.1f%%, longest step %.1f ms, voices %u, late blocks %u, waits %u; card: %u reads, %.0f ms longest, %.0f ms average\n",
-                   100 * stat_.work / (stat_.steps * (double)N / sample_rate), longest * 1000, stat_.voices, stat_.late, stat_.waits, card.reads,
+            printf("AUDIO load %.1f%%, longest step %.1f ms, voices %u, loudest %.3f, late blocks %u, waits %u; card: %u reads, %.0f ms longest, %.0f ms average\n",
+                   100 * stat_.work / (stat_.steps * (double)N / sample_rate), longest * 1000, stat_.voices, stat_.peak, stat_.late, stat_.waits, card.reads,
                    card.longest * 1000, card.reads ? card.total * 1000 / card.reads : 0);
             memset(&card, 0, sizeof card);
             pthread_mutex_unlock(&pages_lock);
