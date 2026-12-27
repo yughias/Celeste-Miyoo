@@ -88,6 +88,8 @@ for check in address,undefined thread; do
 done
 gcc -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment -Wall -Wextra tests/tile_test.c -o "$t/tiles" -lm
 ASAN_OPTIONS=detect_leaks=0 "$t/tiles" "${tiles[@]}"
+gcc -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment -Wall -Wextra tests/strip_test.c -o "$t/strips" -lm
+ASAN_OPTIONS=detect_leaks=0 "$t/strips" "$t/pattern.mtx"
 if [ $# -gt 1 ]; then
     echo "== sound"
     gcc -std=gnu11 -O2 -Wall -Wextra runtime/player.c -o "$t/player" -lm
@@ -110,5 +112,7 @@ if [ -n "$zig" ] && command -v qemu-arm-static > /dev/null; then
     "$zig" cc -target arm-linux-musleabihf -mcpu=cortex_a7 -std=gnu11 -O3 -static -Wall -Wextra runtime/fna3d.c runtime/raster.c tests/grid_test.c -o "$t/grid-arm" -lm -lpthread
     "$zig" cc -target arm-linux-musleabihf -mcpu=cortex_a7 -std=gnu11 -O3 -static -Wall -Wextra tests/tile_test.c -o "$t/tiles-arm" -lm
     qemu-arm-static -cpu cortex-a7 "$t/tiles-arm" "${tiles[@]}"
+    "$zig" cc -target arm-linux-musleabihf -mcpu=cortex_a7 -std=gnu11 -O3 -static -Wall -Wextra tests/strip_test.c -o "$t/strips-arm" -lm
+    qemu-arm-static -cpu cortex-a7 "$t/strips-arm" "$t/pattern.mtx"
     grid ARM qemu-arm-static -cpu cortex-a7 "$t/grid-arm"
 fi

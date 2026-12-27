@@ -46,6 +46,9 @@ What made the difference:
 - A clear is only noted, and skipped when the next draw covers the target (`pending` in `runtime/raster.h`). A whole copy shares the pixels until one side changes (`users`). Clears took 9% of the render thread, and the blur makes 4 copies per frame.
 - `tools/patch_game.cs` turns 571 `foreach` loops over lists into counted loops (three calls into shared generic code per item before) and makes component lists look for waiting changes only when there are any. `tests/LoopsTest.cs` compares changed and unchanged loops.
 - `runtime/MiyooView.cs`: pictures and decorations outside the screen are not sent to the renderer, and the player is no longer looked up in a table by each object (185 places).
+- `runtime/MiyooWater.cs`: the game works out the waves of all water of a room in every frame, each point twice, and in the wide rooms of chapter 6 this took most of the 47 to 88 ms per frame. Now only the water near the screen is worked out and sent. `tests/WaterTest.cs` compares the waves with the plain formula and checks that nothing on the screen is left out.
+- `runtime/MiyooTentacles.cs`: the tentacles of chapter 6 were worked out and sent whole in every frame, four layers of up to a hundred. In the second half of the chapter frames took 40 to 63 ms. The same pieces are now made with about a third of the arithmetic, and only those near the screen. All vertices of a layer have one colour, so leaving some out does not mix colours up.
+- Small shapes spent most of their time on getting each row ready. `runtime/raster.c` now has shorter ways for textured triangles with a colour per corner (the northern lights of chapter 6 took 10 ms per frame), for tinted and turned sprites such as the black outlines of crystals, and for scaled sprites such as text. `tests/strip_test.c` compares them with the plain way. Small turned pieces with a coloured tint, such as those tentacles, now also go pixel by pixel without a row in between: a quarter to a third less time on an emulated processor, with the same pixels.
 - Each layer knows which part of it is used (`bounded`, `part` in `runtime/raster.h`), so a nearly empty HUD is no longer blended over the whole screen.
 - `app/start.sh` makes Linux read 32 KB instead of 128 KB around each missing page while the game runs. A read of 128 KB took about 7 ms and pushed other code out of memory.
 - Art is unpacked in tiles of 64x64 pixels, and each drawing thread keeps 256 of them. Large rooms with many layers (chapter 2) need more. The tile
@@ -79,6 +82,7 @@ keeps libraries with function names, and `tests/profile.py` uses them to name th
   - An event whose last sound ended exactly at its loop point was taken for finished: the first music of Farewell after 200 s.
   - An event stopped while paused never ended, and any snapshot in it stayed active.
   - `tests/audio_test.c` plays the long loops for minutes, and starts, pauses and stops random events and checks that nothing is left.
+- Found later by playing chapter 6: a sound that ends exactly where the timeline goes back could be over one step early. The jump found its instrument still listed, took it for one that goes on, and the layer stayed silent for a whole round. In chapter 6 (`lvl6/main`) that was the only layer heard from room 07 on: no music for two minutes. Eight pieces of music were affected; `over()` now tells such instruments apart. The test tries every such loop from twelve places.
 - Several jumps can follow each other at once: a line of dialogue picks its section by the portrait, then the length of its first syllable, then the syllable. They are all taken in the same mixer step; taking one per step made voices start half a second late or not at all.
 - A parameter that an event shares with an event inside it is one parameter: the inner one follows (`lvl9/main`, the mirror and webcam voices, cassette previews).
 - An instrument's own fade is a curve over the event's timeline, not over the time since the instrument began: wherever the two differ, the curve starts exactly at the instrument's place. Before that was known, the parts of `lvl3/clean` changed over in the middle of its loops.
@@ -105,7 +109,7 @@ Distortion, colour grading, fog, blending between the two mountain textures, and
 The zip puts the game in `Roms/PORTS/Games/Celeste`, a shortcut in `Shortcuts/Action` and an icon, made from the user's copy, in `Imgs`.
 Saves from the earlier place, `App/Celeste/home`, are copied at the first start.
 
-`tests/run.sh` covers the renderer and the sound player. The C# tests (`LoopsTest`, `TilesTest`, `FnaTest`, `GcTest`) are run by hand with Mono.
+`tests/run.sh` covers the renderer and the sound player. The C# tests (`LoopsTest`, `TilesTest`, `WaterTest`, `TentaclesTest`, `FnaTest`, `GcTest`) are run by hand with Mono.
 
 ## Prior art
 

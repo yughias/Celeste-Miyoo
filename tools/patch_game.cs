@@ -37,6 +37,13 @@ class PatchGame
         return n >= 0 && n < 4 ? n : -1;
     }
 
+    static int Loaded(Instruction i) // number of the local variable that is read
+    {
+        if (i.OpCode == OpCodes.Ldloc || i.OpCode == OpCodes.Ldloc_S) return ((VariableDefinition)i.Operand).Index;
+        int n = i.OpCode.Code - Code.Ldloc_0;
+        return n >= 0 && n < 4 ? n : -1;
+    }
+
     static MethodReference On(TypeReference list, MethodReference model)
     {
         var r = new MethodReference(model.Name, model.ReturnType, list) { HasThis = true };
@@ -238,10 +245,120 @@ class PatchGame
             rest.Previous.Previous.Operand = go;
             foreach (var i in new[] { go, il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Stfld, waiting) }) il.InsertBefore(rest, i);
 
+            // water: only near the screen, and with less arithmetic
+            var water = ModuleDefinition.ReadModule(a[1]).GetType("MiyooWater");
+            Func<string, MethodReference> wave = n => game.ImportReference(water.Methods.Single(x => x.Name == n));
+            var surface = game.GetType("Celeste.Water/Surface");
+            Func<string, FieldDefinition> part = n => surface.Fields.Single(f => f.Name == n);
+            Func<Instruction, string, bool> loads = (i, n) => i.OpCode == OpCodes.Ldfld && ((FieldReference)i.Operand).Name == n;
+            var height = surface.Methods.Single(x => x.Name == "GetSurfaceHeight" && x.Parameters[0].ParameterType.FullName == "System.Single");
+            var numbers = height.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldc_R4).Select(i => (float)i.Operand);
+            if (!numbers.SequenceEqual(new[] { 0, 0, 0, 0, 12, 0, 16, 1, -0.75f, 16, 32, -0.75f, 0, 1, -4, 4, 0, 24, 1, 0, 12, 0, 0.1f, 0.5f, 1, 0.9f, 1, 1, 0.5f, 0.1f, 6 }))
+                throw new Exception("the waves of water look different");
+            height.Body.ExceptionHandlers.Clear();
+            height.Body.Variables.Clear();
+            height.Body.Instructions.Clear();
+            il = height.Body.GetILProcessor();
+            foreach (var i in new[] { il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, part("timer")),
+                il.Create(OpCodes.Call, wave("Height")), il.Create(OpCodes.Ret) }) il.Append(i);
+
+            var move = surface.Methods.Single(x => x.Name == "Update");
+            LongJumps(move);
+            var code = move.Body.Instructions;
+            Func<string, VariableDefinition> counter = n => move.Body.Variables[Local(code.Single(i => loads(i, n)).Next, move, true)];
+            VariableDefinition fill = counter("fillStartIndex"), crest = counter("surfaceStartIndex"), rays = counter("rayStartIndex");
+            var enter = code.First(i => Calls(i, "Surface.GetSurfaceHeight"));
+            while (enter.OpCode != OpCodes.Br) enter = enter.Previous;
+            var test = (Instruction)enter.Operand;
+            var place = move.Body.Variables[Loaded(enter.Next)];
+            var lit = code.Single(i => i.OpCode == OpCodes.Stfld && ((FieldReference)i.Operand).FullName == "System.Single Celeste.Water/Ray::Percent");
+            var ray = move.Body.Variables.Single(v => v.VariableType.FullName == "Celeste.Water/Ray");
+            var skip = code.Last(i => Local(i, move, true) == rays.Index).Previous.Previous.Previous;
+            if (test.Next.Next.Next.OpCode != OpCodes.Blt || !loads(test.Next.Next, "Width") || Loaded(skip) != rays.Index || skip.Next.OpCode != OpCodes.Ldc_I4_6)
+                throw new Exception("Water.Surface.Update looks different");
+            il = move.Body.GetILProcessor();
+            var ask = il.Create(OpCodes.Ldarg_0);
+            foreach (var i in new[] { ask, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, part("mesh")), il.Create(OpCodes.Ldloca, place), il.Create(OpCodes.Ldloca, fill),
+                il.Create(OpCodes.Ldloca, crest), il.Create(OpCodes.Call, wave("Skip")) }) il.InsertBefore(test, i);
+            enter.Operand = ask;
+            var show = lit.Next;
+            foreach (var i in new[] { il.Create(OpCodes.Ldloc, ray), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, part("mesh")), il.Create(OpCodes.Ldloc, rays),
+                il.Create(OpCodes.Call, wave("HideRay")), il.Create(OpCodes.Brtrue, skip) }) il.InsertBefore(show, i);
+
+            var paint = surface.Methods.Single(x => x.Name == "Render");
+            if (!paint.Body.Instructions.Any(i => i.OpCode == OpCodes.Call && ((MethodReference)i.Operand).Name == "DrawVertices") || paint.Body.Instructions.Count > 12)
+                throw new Exception("Water.Surface.Render looks different");
+            paint.Body.Instructions.Clear();
+            il = paint.Body.GetILProcessor();
+            foreach (var i in new[] { il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, part("mesh")),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, part("rayStartIndex")), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, part("surfaceStartIndex")),
+                il.Create(OpCodes.Call, wave("Draw")), il.Create(OpCodes.Ret) }) il.Append(i);
+
+            var pool = Find(game, "Celeste.Water", "Render");
+            il = pool.Body.GetILProcessor();
+            first = pool.Body.Instructions[0];
+            foreach (var i in new[] { il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, wave("Outside")), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret) }) il.InsertBefore(first, i);
+
+            var bend = Find(game, "Celeste.Water", "RenderDisplacement");
+            LongJumps(bend);
+            var sizes = bend.Body.Instructions.Where(i => Calls(i, "Array.GetLength")).ToList();
+            enter = sizes.Count == 2 ? sizes[1].Next.Next : null;
+            if (enter == null || enter.OpCode != OpCodes.Br || Local(sizes[0].Next, bend, true) != 2 || Loaded((Instruction)enter.Operand) != 1)
+                throw new Exception("Water.RenderDisplacement looks different");
+            il = bend.Body.GetILProcessor();
+            foreach (var i in new[] { il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldloca, bend.Body.Variables[1]), il.Create(OpCodes.Ldloca, bend.Body.Variables[2]),
+                il.Create(OpCodes.Call, wave("Columns")) }) il.InsertBefore(enter, i);
+            scene.Body.GetILProcessor().InsertBefore(scene.Body.Instructions[0], Instruction.Create(OpCodes.Call, wave("Forget")));
+
+            // tentacles: only near the screen, and with less arithmetic
+            var tentacles = ModuleDefinition.ReadModule(a[1]).GetType("MiyooTentacles");
+            Func<string, MethodReference> limb = n => game.ImportReference(tentacles.Methods.Single(x => x.Name == n));
+            var bones = Find(game, "Celeste.ReflectionTentacles", "UpdateVertices");
+            var corner = Find(game, "Celeste.ReflectionTentacles", "Quad");
+            var old = bones.Body.Instructions.ToList();
+            numbers = old.Where(i => i.OpCode == OpCodes.Ldc_R4).Select(i => (float)i.Operand);
+            if (!numbers.SequenceEqual(new[] { 0.5f, 2, 1.5f, 240, 1.5f, 240, 10, 6, 10, 2, 3, 0.05f, 2, 4, 1 }) || old.Count(i => Calls(i, "ReflectionTentacles.Quad")) != 2 ||
+                !corner.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldc_R4).Select(i => (float)i.Operand).SequenceEqual(new[] { 1f, 1, 0, 0, 0, 0, 0, 0 }))
+                throw new Exception("the tentacles look different");
+            Func<string, FieldReference> its = n => (FieldReference)old.Concat(corner.Body.Instructions).First(i => i.Operand is FieldReference && ((FieldReference)i.Operand).Name == n).Operand;
+            Func<string, MethodReference> asks = n => (MethodReference)old.First(i => i.Operand is MethodReference && ((MethodReference)i.Operand).FullName.Contains(n)).Operand;
+            var one = (TypeReference)old.First(i => i.OpCode == OpCodes.Ldelema).Operand;
+            MethodReference fillerAt = asks("List`1<Monocle.MTexture>::get_Item"), armAt = asks("List`1<Monocle.MTexture[]>::get_Item");
+            bones.Body.Instructions.Clear();
+            bones.Body.Variables.Clear();
+            bones.Body.InitLocals = true;
+            VariableDefinition made = new VariableDefinition(game.TypeSystem.Int32), which = new VariableDefinition(game.TypeSystem.Int32);
+            bones.Body.Variables.Add(made);
+            bones.Body.Variables.Add(which);
+            il = bones.Body.GetILProcessor();
+            Action<string> ours = n => { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, its(n)); };
+            Action<string> each = n => { ours("tentacles"); il.Emit(OpCodes.Ldloc, which); il.Emit(OpCodes.Ldelema, one); il.Emit(OpCodes.Ldfld, its(n)); };
+            ours("outwards");
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, asks("Entity::get_Scene"));
+            il.Emit(OpCodes.Ldfld, its("TimeActive"));
+            il.Emit(OpCodes.Call, limb("Begin"));
+            Instruction body = il.Create(OpCodes.Nop), more = il.Create(OpCodes.Ldloc, which);
+            il.Emit(OpCodes.Br, more);
+            il.Append(body);
+            ours("vertices");
+            il.Emit(OpCodes.Ldloca, made);
+            foreach (string n in new[] { "Position", "Width", "Length", "LerpPercent", "WaveOffset" }) each(n);
+            ours("fillers"); each("FillerTexIndex"); il.Emit(OpCodes.Callvirt, fillerAt);
+            ours("arms"); each("TexIndex"); il.Emit(OpCodes.Callvirt, armAt);
+            il.Emit(OpCodes.Call, limb("Add"));
+            il.Emit(OpCodes.Ldloc, which); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, which);
+            il.Append(more);
+            ours("tentacleCount");
+            il.Emit(OpCodes.Blt, body);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloc, made); il.Emit(OpCodes.Stfld, its("vertexCount"));
+            il.Emit(OpCodes.Ret);
+            scene.Body.GetILProcessor().InsertBefore(scene.Body.Instructions[0], Instruction.Create(OpCodes.Call, limb("Forget")));
+
             int loops = CountLoops(game);
             if (loops < 100) throw new Exception("only " + loops + " loops over lists found");
             game.Write(a[2]);
-            Console.WriteLine("map loading, scene changes, scenery, pictures outside the screen, " + searches + " searches for the player and " + loops + " loops adjusted");
+            Console.WriteLine("map loading, scene changes, scenery, pictures outside the screen, water, tentacles, " + searches + " searches for the player and " + loops + " loops adjusted");
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine("this version of the game is not recognised: " + e.Message); return 1; }

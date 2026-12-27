@@ -510,6 +510,14 @@ static inline uint8x8_t scaled(uint8x8_t v, int blend, const uint8x8x4_t *s, con
 }
 #endif
 
+#ifdef __ARM_NEON
+/* Two pixels with premultiplied alpha over the target */
+static inline void blend_two(uint32_t *d, uint8x8_t s) {
+    uint8x8_t rest = vmvn_u8(vtbl1_u8(s, vcreate_u8(0x0707070703030303ull)));
+    vst1_u8((uint8_t *)d, vqadd_u8(s, MUL(vld1_u8((const uint8_t *)d), rest)));
+}
+#endif
+
 static void compose(const draw_state *st, int fast, uint32_t *d, const uint32_t *s, int n) {
     if (fast == 1) { memcpy(d, s, (size_t)n * 4); return; }
 #ifdef __ARM_NEON
@@ -549,6 +557,11 @@ static void compose(const draw_state *st, int fast, uint32_t *d, const uint32_t 
             }
         vst4_u8((uint8_t *)d, o);
     }
+    if (fast == 2) /* the ends of rows and small sprites */
+        for (; n >= 2; n -= 2, d += 2, s += 2) {
+            if (!(s[0] | s[1])) continue;
+            blend_two(d, vld1_u8((const uint8_t *)s));
+        }
     if (!fast && n > 2) { /* the general case is slow pixel by pixel: go through a full block */
         uint32_t a[8] = {0}, b[8] = {0};
         for (int i = 0; i < n; i++) { a[i] = s[i]; b[i] = d[i]; }
@@ -559,6 +572,34 @@ static void compose(const draw_state *st, int fast, uint32_t *d, const uint32_t 
 #endif
     if (fast) { compose_few(fast, st->keep, d, s, n); return; }
     for (; n > 0; n--, d++, s++) *d = blend_px(st, *s, *d);
+}
+/* tint_row and compose for premultiplied alpha, in one go and without a copy. Black outlines are common. */
+static void compose_tinted(const draw_state *st, uint32_t *d, const uint32_t *s, int n, uint32_t tint) {
+#ifdef __ARM_NEON
+    uint8x8_t t = vreinterpret_u8_u32(vdup_n_u32(tint)), none = vdup_n_u8(0);
+    uint8x8_t r = vdup_lane_u8(t, 0), g = vdup_lane_u8(t, 1), b = vdup_lane_u8(t, 2), a = vdup_lane_u8(t, 3);
+    int black = !(tint & 0xffffff), solid = tint >> 24 == 255;
+    for (; n >= 8; n -= 8, d += 8, s += 8) {
+        if (!(s[0] | s[1] | s[2] | s[3] | s[4] | s[5] | s[6] | s[7])) continue;
+        uint8x8x4_t p = vld4_u8((const uint8_t *)s), q = vld4_u8((const uint8_t *)d);
+        uint8x8_t alpha = solid ? p.val[3] : MUL(p.val[3], a), rest = vmvn_u8(alpha);
+        q.val[0] = vqadd_u8(MUL(q.val[0], rest), black ? none : MUL(p.val[0], r));
+        q.val[1] = vqadd_u8(MUL(q.val[1], rest), black ? none : MUL(p.val[1], g));
+        q.val[2] = vqadd_u8(MUL(q.val[2], rest), black ? none : MUL(p.val[2], b));
+        q.val[3] = vqadd_u8(MUL(q.val[3], rest), alpha);
+        vst4_u8((uint8_t *)d, q);
+    }
+    for (; n >= 2; n -= 2, d += 2, s += 2)
+        if (s[0] | s[1]) blend_two(d, MUL(vld1_u8((const uint8_t *)s), t));
+#endif
+    while (n > 0) {
+        uint32_t copy[16];
+        int run = n < 16 ? n : 16;
+        for (int i = 0; i < run; i++) copy[i] = s[i];
+        tint_row(copy, run, tint);
+        compose(st, 2, d, copy, run);
+        n -= run; d += run; s += run;
+    }
 }
 /* A row of a shape that may have to clear its row of the target first */
 static inline void put(const draw_state *st, int fast, uint32_t *d, const uint32_t *s, int n) {
@@ -654,6 +695,30 @@ static void fetch_row(const draw_state *s, float u, float v, float du, float dv,
     }
 }
 
+/* Which column of the texture each pixel of a row shows, as fetch_row works it out. 0: leave it to fetch_row. */
+static int scaled_columns(const draw_state *s, float u, float du, uint16_t *column, int n) {
+    const texture *t = s->tex;
+    if (!t->map || t->px || du == 1 || t->sw > 65535) return 0;
+    if (s->wrap_u && (u < 0 || u + du * n < 0 || u >= t->sw || u + du * n >= t->sw)) u -= (float)t->sw * ifloor(u / t->sw);
+    if (!(fabsf(u) + fabsf(du) * n <= 32000)) return 0;
+    int fu = ifloor(u * 65536), su = ifloor(du * 65536 + 0.5f);
+    for (int i = 0; i < n; i++, fu += su) column[i] = wrap_i(fu >> 16, t->sw, s->wrap_u);
+    return 1;
+}
+/* Returns 0 if all of the row is clear */
+static int fetch_columns(const draw_state *s, int line, const uint16_t *column, uint32_t *out, int n) {
+    texture *t = s->tex;
+    uint32_t any = 0;
+    line = wrap_i(line, t->sh, s->wrap_v);
+    for (int i = 0; i < n;) {
+        int k = column[i] / T;
+        const uint32_t *p = get_tile(t, line / T * ((t->sw + T - 1) / T) + k, s->cache);
+        if (p) p += line % T * T;
+        for (; i < n && column[i] / T == k; i++) any |= out[i] = p ? p[column[i] % T] : 0;
+    }
+    return any != 0;
+}
+
 static int is_upright(const vertex *v, int n);
 static float snap(float v) { float r = (float)ifloor(v + 0.5f); return fabsf(v - r) < 1e-4f ? r : v; }
 
@@ -682,7 +747,8 @@ static void blit(const draw_state *s, int fast, int x0, int y0, int x1, int y1, 
                     if ((e & m) == m) continue;
                     __builtin_prefetch(dst + 2 * d->sw, 1);
                     int plain = fast == 2 && tint == 0xffffffffu;
-                    if (cols <= 16 && !plain) {
+                    if (cols <= 16 && !plain && fast == 2) compose_tinted(s, dst, src, cols, tint);
+                    else if (cols <= 16 && !plain) {
                         memcpy(copy, src, (size_t)cols * 4);
                         tint_row(copy, cols, tint);
                         compose(s, fast, dst, copy, cols);
@@ -696,6 +762,7 @@ static void blit(const draw_state *s, int fast, int x0, int y0, int x1, int y1, 
                             int end = q * 8 < b ? q * 8 : b;
                             if (kind == 2) memcpy(dst + i - a, src + i - a, (size_t)(end - i) * 4);
                             else if (!kind && tint == 0xffffffffu) compose(s, fast, dst + i - a, src + i - a, end - i);
+                            else if (!kind && fast == 2) compose_tinted(s, dst + i - a, src + i - a, end - i, tint);
                             else if (!kind) {
                                 memcpy(copy, src + i - a, (size_t)(end - i) * 4);
                                 tint_row(copy, end - i, tint);
@@ -747,6 +814,62 @@ static void gradient_row(uint32_t *out, int n, float g[6][3], float fx, float fy
 #endif
 }
 
+#ifdef __ARM_NEON
+/* A textured triangle whose corners differ in colour, with premultiplied alpha. Light effects are strips of such triangles,
+ * tall and a few pixels wide: here a row needs little to begin, and each pixel is read, coloured and blended at once. */
+static void shaded_triangle(const draw_state *s, const vertex *v, float g[6][3], int cx0, int cx1, int y0, int y1) {
+    texture *t = s->tex, *d = s->target;
+    int tw = (t->sw + T - 1) / T, at = -1;
+    int mu = s->wrap_u && !(t->sw & (t->sw - 1)) ? t->sw - 1 : 0, mv = s->wrap_v && !(t->sh & (t->sh - 1)) ? t->sh - 1 : 0;
+    const uint32_t *tile = NULL;
+    /* repeating art: begin near the first copy, where the fractions are exact */
+    float u0 = g[0][0] + 1e-3f, v0 = g[1][0] + 1e-3f;
+    if (s->wrap_u) u0 -= (float)t->sw * ifloor(u0 / t->sw);
+    if (s->wrap_v) v0 -= (float)t->sh * ifloor(v0 / t->sh);
+    int su = ifloor(g[0][1] * 65536 + 0.5f), sv = ifloor(g[1][1] * 65536 + 0.5f);
+    float32x4_t c0 = {g[2][0] + 0.5f, g[3][0] + 0.5f, g[4][0] + 0.5f, g[5][0] + 0.5f};
+    float32x4_t cx = {g[2][1], g[3][1], g[4][1], g[5][1]}, cy = {g[2][2], g[3][2], g[4][2], g[5][2]};
+    int32x4_t step = vcvtq_n_s32_f32(cx, 16), twice = vaddq_s32(step, step);
+    /* one edge spans all rows, the other two follow each other */
+    const vertex *top = v, *mid = v + 1, *low = v + 2, *c;
+    if (mid->y < top->y) { c = top; top = mid; mid = c; }
+    if (low->y < mid->y) { c = mid; mid = low; low = c; }
+    if (mid->y < top->y) { c = top; top = mid; mid = c; }
+    float whole = slope_of(top, low), upper = slope_of(top, mid), lower = slope_of(mid, low);
+    for (int y = y0; y < y1; y++) {
+        float yc = y + 0.5f, xa = along(top, whole, yc), xb = yc < mid->y ? along(top, upper, yc) : along(mid, lower, yc);
+        int x0 = iceil(least(xa, xb) - 0.5f), x1 = iceil(most(xa, xb) - 0.5f);
+        if (x0 < cx0) x0 = cx0;
+        if (x1 > cx1) x1 = cx1;
+        if (x0 >= x1) continue;
+        float fx = x0 + 0.5f - v[0].x, fy = yc - v[0].y;
+        int fu = ifloor((u0 + g[0][1] * fx + g[0][2] * fy) * 65536), fv = ifloor((v0 + g[1][1] * fx + g[1][2] * fy) * 65536);
+        int32x4_t colour = vcvtq_n_s32_f32(vaddq_f32(c0, vaddq_f32(vmulq_n_f32(cx, fx), vmulq_n_f32(cy, fy))), 16), next = vaddq_s32(colour, step);
+        uint32_t *to = d->px + (size_t)y * d->sw + x0;
+        for (int left = x1 - x0; left > 0; left -= 2, to += 2, colour = vaddq_s32(colour, twice), next = vaddq_s32(next, twice)) {
+            uint32_t p[2] = {0, 0};
+            for (int i = 0; i < 2 && i < left; i++, fu += su, fv += sv) {
+                int x = fu >> 16, w = fv >> 16;
+                x = mu ? x & mu : wrap_i(x, t->sw, s->wrap_u);
+                w = mv ? w & mv : wrap_i(w, t->sh, s->wrap_v);
+                int k = (w >> 6) * tw + (x >> 6);
+                if (k != at) { tile = get_tile(t, k, s->cache); at = k; }
+                if (tile) p[i] = tile[(w & 63) << 6 | (x & 63)];
+            }
+            if (!(p[0] | p[1])) continue;
+            uint8x8_t light = vqmovun_s16(vcombine_s16(vqshrn_n_s32(colour, 16), vqshrn_n_s32(next, 16)));
+            uint8x8_t q = MUL(vcreate_u8((uint64_t)p[1] << 32 | p[0]), light);
+            if (left > 1) blend_two(to, q);
+            else {
+                uint32_t two[2] = {*to, 0};
+                blend_two(two, q);
+                *to = two[0];
+            }
+        }
+    }
+}
+#endif
+
 void raster_poly(const draw_state *s, const vertex *v, int n) {
     texture *d = s->target;
     int cx0 = s->cx0 > 0 ? s->cx0 : 0, cy0 = s->cy0 > 0 ? s->cy0 : 0;
@@ -790,6 +913,16 @@ void raster_poly(const draw_state *s, const vertex *v, int n) {
             return;
         }
     }
+#ifdef __ARM_NEON
+    if (n == 3 && !flat && fast == 2 && !s->lazy && s->tex && s->tex->map && !s->tex->px && y1 - y0 < 4096 && fabsf(g[0][1]) + fabsf(g[1][1]) < 64) {
+        float far = 0;
+        for (int i = 0; i < 3; i++) far = most(far, most(fabsf(v[i].u - v[0].u) * ks[0], fabsf(v[i].v - v[0].v) * ks[1]));
+        if (far < 8000 && (s->wrap_u || fabsf(g[0][0]) < 8000) && (s->wrap_v || fabsf(g[1][0]) < 8000)) {
+            shaded_triangle(s, v, g, cx0, cx1, y0, y1);
+            return;
+        }
+    }
+#endif
     struct { const vertex *a; float bottom, slope; } edge[4];
     for (int i = 0; i < n && !upright; i++) {
         const vertex *a = &v[i], *b = &v[(i + 1) % n];
@@ -800,10 +933,14 @@ void raster_poly(const draw_state *s, const vertex *v, int n) {
     }
     /* Small turned sprites are mostly edges: they are read, faded and blended pixel by pixel, without a row in between. */
     uint32_t tint = v[0].color, fade = tint & 255;
-    int direct = !upright && flat && s->tex && s->tex->map && fast == 2 && xmax - xmin < 40 && tint == fade * 0x1010101u, at = -1;
+    int direct = !upright && flat && s->tex && s->tex->map && fast == 2 && xmax - xmin < 40, at = -1;
+    int grey = tint == fade * 0x1010101u, black = !(tint & 0xffffff);
+    uint32_t seen = 0, shown = 0; /* art has few colours, and neighbours are often the same */
     int across = direct ? (s->tex->sw + T - 1) / T : 0, su = ifloor(g[0][1] * 65536 + 0.5f), sv = ifloor(g[1][1] * 65536 + 0.5f);
     const uint32_t *tile = NULL;
     uint32_t row[RUN];
+    uint16_t column[RUN];
+    int columns = 0, clear = 0;
     int kept_v = -1, row_fast = fast, repeat = upright && flat && s->tex && g[0][2] == 0 && g[1][1] == 0;
     for (int y = y0; y < y1; y++) {
         float yc = y + 0.5f, xl = 1e9f, xr = -1e9f;
@@ -834,7 +971,11 @@ void raster_poly(const draw_state *s, const vertex *v, int n) {
                         if (tile) for (int i = 0; i < len; i++, iu += su, iv += sv) {
                             uint32_t c = tile[(iv >> 10 & 63 << 6) | (iu >> 16 & 63)];
                             if (!c) continue;
-                            if (fade != 255) c = scale_px(c, fade);
+                            if (black) c = mul8(c >> 24, tint >> 24) << 24;
+                            else if (!grey) {
+                                if (c != seen) { seen = c; tint_row(&c, 1, tint); shown = c; }
+                                c = shown;
+                            } else if (fade != 255) c = scale_px(c, fade);
                             to[i] = c >> 24 == 255 ? c : add_px(scale_px(to[i], 255 - (c >> 24)), c);
                         }
                         break;
@@ -844,13 +985,19 @@ void raster_poly(const draw_state *s, const vertex *v, int n) {
             }
             if (repeat && len == x1 - x0) { /* enlarged art: the same source line serves several rows */
                 int line = ifloor(g[1][0] + g[1][2] * fy + 1e-3f);
+                if (line == kept_v && clear) break;
                 if (line == kept_v && x0 >= 0) { put(s, row_fast, d->px + (size_t)y * d->sw + x0, row, len); break; }
                 kept_v = line;
             } else kept_v = -1;
-            if (s->tex)
+            clear = 0;
+            /* a scaled sprite reads the same columns in every row */
+            if (kept_v >= 0 && !columns) columns = scaled_columns(s, g[0][0] + g[0][1] * fx + g[0][2] * fy + 1e-3f, g[0][1], column, len) ? len : -1;
+            if (kept_v >= 0 && columns == len) clear = !fetch_columns(s, kept_v, column, row, len) && fast == 2 && !s->lazy;
+            else if (s->tex)
                 /* the small bias keeps exact texel edges on the right side despite rounding */
                 fetch_row(s, g[0][0] + g[0][1] * fx + g[0][2] * fy + 1e-3f, g[1][0] + g[1][1] * fx + g[1][2] * fy + 1e-3f,
                           g[0][1], g[1][1], row, len);
+            if (clear) break; /* nothing in this line */
             if (flat && s->tex) tint_row(row, len, v[0].color);
             else if (flat) fill_row(row, v[0].color, len);
             else if (!s->tex) gradient_row(row, len, g, fx, fy);
