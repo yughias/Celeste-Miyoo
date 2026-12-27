@@ -24,6 +24,8 @@ Known limits:
 
 - The **DRM-free Linux build** of Celeste from [itch.io](https://maddymakesgamesinc.itch.io/celeste).
   The Steam build is not supported, and the script says so.
+  Recommended version: **1.4.0.0**, the only one tested. With another version the build may stop with "this version of the
+  game is not recognised". To check your copy, `sha1sum game/Celeste.exe` gives `8db8fca0d2cc8a03afa9a5b50e1f0c63e2f66785`.
 - Linux, or Windows with [WSL](https://learn.microsoft.com/windows/wsl/install)
 - Python 3.8 or newer
 - About 2.2 GB of free space while building, and an internet connection (about 120 MB of downloads)
