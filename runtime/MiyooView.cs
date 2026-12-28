@@ -52,6 +52,63 @@ public static class MiyooView
         texture.DrawCentered(position, color, scale);
     }
 
+    // In place of MTexture.DrawCentered for snow in the wind. It is spread over an area four times as large as the screen,
+    // in screen coordinates.
+    public static void DrawCentered(MTexture texture, Vector2 position, Color color, Vector2 scale, float rotation)
+    {
+        float x = scale.X < 0 ? -scale.X : scale.X, y = scale.Y < 0 ? -scale.Y : scale.Y, far = texture.Width * x + texture.Height * y;
+        if (position.X + far < 0 || position.X - far > 320 || position.Y + far < 0 || position.Y - far > 180) return;
+        texture.DrawCentered(position, color, scale, rotation);
+    }
+
+    // In place of CrystalStaticSpinner.Border.DrawBorder: every picture in black, moved by one pixel in four directions.
+    // The renderer knows this colour and does the four at once; see RASTER_OUTLINE in raster.h.
+    static readonly Color Outline = new Color(3, 2, 1, 255);
+
+    public static void Border(Entity entity)
+    {
+        if (entity == null) return;
+        ComponentList parts = entity.Components;
+        for (int i = 0, n = parts.Count; i < n; i++)
+        {
+            var image = parts[i] as Image;
+            if (image == null) continue;
+            Color color = image.Color;
+            Vector2 position = image.Position;
+            if (open && image.GetType() == typeof(Image))
+            {
+                if (image.Texture != null) Draw(image.Texture, image.RenderPosition, image.Origin, Outline, image.Scale, image.Rotation, image.Effects);
+                continue;
+            }
+            image.Color = Color.Black;
+            for (int k = 0; k < 4; k++)
+            {
+                image.Position = position + new Vector2(k == 2 ? -1 : k == 3 ? 1 : 0, k == 0 ? -1 : k == 1 ? 1 : 0);
+                image.Render();
+            }
+            image.Color = color;
+            image.Position = position;
+        }
+    }
+
+    // In place of the dictionary in Atlas[name]. Some code asks for the same picture by name hundreds of times per frame.
+    sealed class Found { public Dictionary<string, MTexture> In; public string Name; public MTexture Is; }
+    static Found[] found = new Found[64];
+
+    public static MTexture Picture(Dictionary<string, MTexture> pictures, string name)
+    {
+        if (string.IsNullOrEmpty(name)) return pictures[name];
+        Found[] all = found;
+        int k = (name.Length * 5 + name[name.Length - 1] * 3 + name[name.Length >> 1]) & 63;
+        Found f = all[k];
+        if (f != null && (object)f.Name == (object)name && f.In == pictures) return f.Is;
+        MTexture texture = pictures[name];
+        all[k] = new Found { In = pictures, Name = name, Is = texture };
+        return texture;
+    }
+
+    public static void ForgetPictures() { found = new Found[64]; }
+
     // In place of Tracker.GetEntity<Player>(). The list of players of a scene stays the same object as long as the scene.
     sealed class Players { public Tracker Of; public List<Entity> List; }
     static volatile Players players;
@@ -64,5 +121,5 @@ public static class MiyooView
     }
 
     // Between scenes: do not keep the old one in memory
-    public static void Forget() { players = null; }
+    public static void Forget() { players = null; ForgetPictures(); }
 }

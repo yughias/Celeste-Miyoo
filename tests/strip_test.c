@@ -60,6 +60,36 @@ int main(int argc, char **argv) {
             a->px[i] = b->px[i];
         }
     }
+    /* one sprite in the outline colour is the same as four black ones around it */
+    for (int round = 0; round < 6000; round++) {
+        if (round % 50 == 0) for (int i = 0; i < W * H; i++) a->px[i] = b->px[i] = colour();
+        s.cx0 = rand() % 3 ? 0 : rand() % W; s.cx1 = rand() % 3 ? W : rand() % W;
+        s.cy0 = rand() % 3 ? 0 : 90; s.cy1 = rand() % 3 ? H : 90;
+        s.tex = file;
+        int w = 1 + rand() % 30, h = 1 + rand() % 30, cut = round % 4, u = cut ? 128 + rand() % 34 : rand() % (file->sw - w), t = cut ? file->sh / 64 * 64 - 64 + rand() % 34 : rand() % (file->sh - h), turn = rand() % 5;
+        float x = rand() % (W + 60) - 30 + (rand() & 1) * 0.5f, y = rand() % (H + 60) - 30 + (rand() & 1) * 0.5f, angle = turn < 4 ? turn * 1.570796f : between(0, 6), c = cosf(angle), e = sinf(angle);
+        vertex q[4];
+        for (int i = 0; i < 4; i++) {
+            int right = i == 1 || i == 2, below = i > 1;
+            float px = right * w - w * 0.5f, py = below * h - h * 0.5f;
+            q[i] = (vertex){.x = x + px * c - py * e, .y = y + px * e + py * c, .u = (u + right * w) / (float)file->sw, .v = (t + below * h) / (float)file->sh, .color = RASTER_OUTLINE};
+        }
+        s.target = a; raster_poly(&s, q, 4);
+        s.target = b;
+        for (int k = 0; k < 4; k++) {
+            vertex o[4];
+            for (int i = 0; i < 4; i++) { o[i] = q[i]; o[i].x += k == 2 ? -1 : k == 3; o[i].y += k == 0 ? -1 : k == 1; o[i].color = 0xff000000u; }
+            raster_poly(&s, o, 4);
+        }
+        for (int i = 0; i < W * H; i++) {
+            pixels++;
+            if (a->px[i] == b->px[i]) continue;
+            off++;
+            a->px[i] = b->px[i];
+        }
+    }
+    printf("outlines agree, %ld pixels differ so far\n", off);
+    s.cx0 = s.cy0 = 0; s.cx1 = W; s.cy1 = H;
     for (int round = 0; round < 20000; round++) {
         uint32_t from[24], to[24], want[24];
         int n = 1 + rand() % 24;

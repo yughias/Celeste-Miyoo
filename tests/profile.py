@@ -28,6 +28,9 @@ for line in open(sys.argv[1]):
     if p[0] == "lost":
         continue
     thread, name, offset, n = p[0], " ".join(p[1:-2]), int(p[-2], 16), int(p[-1])
+    if name.startswith("compiled:"):  # Mono has named it already
+        name = name.split("_[{")[0]
+        libs[name] = None
     path = pathlib.Path(sys.argv[2]) / name
     if name not in libs:
         libs[name] = functions(path) if path.is_file() else None

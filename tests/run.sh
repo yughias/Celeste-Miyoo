@@ -19,6 +19,7 @@ px[64:128, :256, :3] = rng.integers(0, 256, (64, 256, 3))                  # noi
 px[128:192, :64] = 0                                                       # empty
 px[128:192, 64:128] = (10, 20, 30, 255)                                    # solid
 px[100:200, 200:, 3] = rng.integers(0, 256, (100, 100))
+px[128:192, 128:192, 3] = rng.integers(0, 2, (64, 64)) * 255                # cut out: clear or solid
 write_data(px, t / "pattern.data")
 a = px[..., 3:].astype(np.uint32); c = px.astype(np.uint32); c[..., :3] = (c[..., :3] * a + 127) // 255
 c.astype(np.uint8).tofile(t / "pattern.raw")

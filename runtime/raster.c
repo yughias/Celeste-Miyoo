@@ -12,7 +12,7 @@
 
 enum { T = 64, N = T * T, HEAD = 20, RUN = 640 };
 typedef struct { texture *t; int tile; unsigned used; } slot_t;
-typedef struct { uint8_t empty[T], opaque[T]; } mark_t; /* per cached tile and row: one bit for every 8 pixels */
+typedef struct { uint8_t empty[T], opaque[T], half; } mark_t; /* per cached tile and row: one bit for every 8 pixels. half: has half-clear pixels */
 static struct { slot_t *slots; uint32_t *pool; mark_t *marks; unsigned tick, frame, now, before; } C[CACHES]; /* now, before: tick when this frame and the last began */
 static unsigned frame;
 void raster_next_frame(void) { __atomic_fetch_add(&frame, 1, __ATOMIC_RELAXED); }
@@ -51,6 +51,8 @@ static void decode_tile(const texture *t, int i, uint32_t *out, mark_t *m) {
         uint8x8x2_t look[4];
         for (int c = 0; c < 4; c++) look[c] = (uint8x8x2_t){{vget_low_u8(planes.val[c]), vget_high_u8(planes.val[c])}};
         const uint8_t *in = b + 64;
+        m->half = 0;
+        for (int k = 0; k < 16; k++) m->half |= pal[k] && pal[k] >> 24 != 255;
         for (int y = 0; y < T; y++) {
             int e = 0, o = 0;
             for (int x = 0; x < T / 16; x++, in += 8, out += 16) {
@@ -76,6 +78,8 @@ static void decode_tile(const texture *t, int i, uint32_t *out, mark_t *m) {
     } else if (kind == 3) {
         for (int k = 0; k < 256; k++) pal[k] = swap_rb(rd32(b + k * 4));
         const uint8_t *in = b + 1024;
+        m->half = 0;
+        for (int k = 0; k < 256; k++) m->half |= pal[k] && pal[k] >> 24 != 255;
         for (int y = 0; y < T; y++) {
             int e = 0, o = 0;
             for (int x = 0; x < 8; x++) {
@@ -101,6 +105,8 @@ static void decode_tile(const texture *t, int i, uint32_t *out, mark_t *m) {
 }
 
 static void mark_tile(const uint32_t *p, mark_t *m) {
+    m->half = 0;
+    for (int k = 0; k < N; k++) m->half |= p[k] && p[k] >> 24 != 255;
     for (int y = 0; y < T; y++) {
         int e = 0, o = 0;
         for (int b = 0; b < 8; b++) {
@@ -601,6 +607,33 @@ static void compose_tinted(const draw_state *st, uint32_t *d, const uint32_t *s,
         n -= run; d += run; s += run;
     }
 }
+/* Most of the game's art is cut out: every pixel is either clear or solid, and nothing has to be mixed. */
+static void compose_cut(uint32_t *d, const uint32_t *s, int n) {
+#ifdef __ARM_NEON
+    for (; n >= 8; n -= 8, d += 8, s += 8) {
+        uint32x4_t a = vld1q_u32(s), b = vld1q_u32(s + 4);
+        vst1q_u32(d, vbslq_u32(vtstq_u32(a, a), a, vld1q_u32(d)));
+        vst1q_u32(d + 4, vbslq_u32(vtstq_u32(b, b), b, vld1q_u32(d + 4)));
+    }
+#endif
+    for (; n > 0; n--, d++, s++) if (*s) *d = *s;
+}
+/* The same with a tint that is not see-through */
+static void compose_cut_tinted(uint32_t *d, const uint32_t *s, int n, uint32_t tint) {
+#ifdef __ARM_NEON
+    uint8x8_t t = vreinterpret_u8_u32(vdup_n_u32(tint));
+    int black = tint == 0xff000000u;
+    for (; n >= 4; n -= 4, d += 4, s += 4) {
+        uint32x4_t a = vld1q_u32(s), c = vdupq_n_u32(tint);
+        if (!black) {
+            uint8x16_t v = vreinterpretq_u8_u32(a);
+            c = vreinterpretq_u32_u8(vcombine_u8(MUL(vget_low_u8(v), t), MUL(vget_high_u8(v), t)));
+        }
+        vst1q_u32(d, vbslq_u32(vtstq_u32(a, a), c, vld1q_u32(d)));
+    }
+#endif
+    for (; n > 0; n--, d++, s++) if (*s) { uint32_t c = *s; tint_row(&c, 1, tint); *d = c; }
+}
 /* A row of a shape that may have to clear its row of the target first */
 static inline void put(const draw_state *st, int fast, uint32_t *d, const uint32_t *s, int n) {
     if (st->lazy && fast != 1) fill_row(d, st->under, n);
@@ -739,6 +772,7 @@ static void blit(const draw_state *s, int fast, int x0, int y0, int x1, int y1, 
             if (p && !t->px && fast >= 2) { /* skip clear pixels, copy solid ones */
                 int a = tu % T, b = a + cols, m = 0xff << (a >> 3) & 0xff >> (7 - ((b - 1) >> 3)), slot = (int)((p - C[s->cache].pool) / N);
                 const mark_t *mark = &C[s->cache].marks[slot];
+                int cut = fast == 2 && !mark->half && tint >> 24 == 255;
                 for (int k = 0; k < rows; k++) {
                     const uint32_t *src = p + k * T;
                     uint32_t *dst = d->px + (size_t)(y + k) * d->sw + x, copy[T];
@@ -747,6 +781,11 @@ static void blit(const draw_state *s, int fast, int x0, int y0, int x1, int y1, 
                     if ((e & m) == m) continue;
                     __builtin_prefetch(dst + 2 * d->sw, 1);
                     int plain = fast == 2 && tint == 0xffffffffu;
+                    if (cut && !(plain && cols > 16)) {
+                        if (plain) compose_cut(dst, src, cols);
+                        else compose_cut_tinted(dst, src, cols, tint);
+                        continue;
+                    }
                     if (cols <= 16 && !plain && fast == 2) compose_tinted(s, dst, src, cols, tint);
                     else if (cols <= 16 && !plain) {
                         memcpy(copy, src, (size_t)cols * 4);
@@ -761,6 +800,7 @@ static void blit(const draw_state *s, int fast, int x0, int y0, int x1, int y1, 
                             do q++; while (q < 8 && ((e >> q & 1) | (o >> q & 1) << 1) == kind);
                             int end = q * 8 < b ? q * 8 : b;
                             if (kind == 2) memcpy(dst + i - a, src + i - a, (size_t)(end - i) * 4);
+                            else if (!kind && cut) compose_cut(dst + i - a, src + i - a, end - i);
                             else if (!kind && tint == 0xffffffffu) compose(s, fast, dst + i - a, src + i - a, end - i);
                             else if (!kind && fast == 2) compose_tinted(s, dst + i - a, src + i - a, end - i, tint);
                             else if (!kind) {
@@ -870,7 +910,66 @@ static void shaded_triangle(const draw_state *s, const vertex *v, float g[6][3],
 }
 #endif
 
+/* The four black sprites of RASTER_OUTLINE at once: draw the picture aside, then fill what is next to its pixels.
+ * Returns 0 if that would not look the same. */
+static int outline(const draw_state *s, const vertex *v) {
+    float xmin = v[0].x, xmax = v[0].x, ymin = v[0].y, ymax = v[0].y;
+    for (int i = 0; i < 4; i++) {
+        if (!(fabsf(v[i].x) < 16000 && fabsf(v[i].y) < 16000)) return 0;
+        xmin = least(xmin, v[i].x); xmax = most(xmax, v[i].x);
+        ymin = least(ymin, v[i].y); ymax = most(ymax, v[i].y);
+    }
+    int left = ifloor(xmin), top = ifloor(ymin), w = iceil(xmax) - left, h = iceil(ymax) - top;
+    if (w > 62 || h > 62 || s->lazy || s->depth || s->target->scale != 1 || !s->tex || !s->tex->map) return 0;
+    if (left + w < s->cx0 || left > s->cx1 || top + h < s->cy0 || top > s->cy1) return 1;
+    uint32_t px[64 * 64];
+    uint64_t rows[66] = {0}, *row = rows + 1; /* bit x + 1 of row y: is there a pixel? */
+    texture aside = {.w = 64, .h = 64, .scale = 1, .sw = 64, .sh = 64, .px = px};
+    draw_state to = *s;
+    vertex c[4];
+    memset(px, 0, (size_t)h * 64 * 4);
+    to.target = &aside;
+    to.cx0 = to.cy0 = 0; to.cx1 = 64; to.cy1 = h;
+    for (int i = 0; i < 4; i++) { c[i] = v[i]; c[i].x -= left; c[i].y -= top; c[i].color = 0xffffffffu; }
+    raster_poly(&to, c, 4);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            uint32_t p = px[y * 64 + x];
+            if (!p) continue;
+            if (p >> 24 != 255) return 0;
+            row[y] |= 2ull << x;
+        }
+    int from = s->cx0 - left + 1, to_x = s->cx1 - left + 1;
+    uint64_t inside = from <= 0 ? ~0ull : from > 63 ? 0 : ~0ull << from;
+    if (to_x < 64) inside &= to_x <= 0 ? 0 : ~(~0ull << to_x);
+    for (int y = top - 1 < s->cy0 ? s->cy0 - top : -1; y <= h && top + y < s->cy1; y++) {
+        uint64_t near = ((y >= 0 && y < h ? row[y] << 1 | row[y] >> 1 : 0) | (y > 0 ? row[y - 1] : 0) | (y < h - 1 ? row[y + 1] : 0)) & inside;
+        uint32_t *d = s->target->px + (ptrdiff_t)(top + y) * s->target->sw + left - 1;
+        while (near) {
+            int a = __builtin_ctzll(near), n = ~(near >> a) ? __builtin_ctzll(~(near >> a)) : 64;
+            near &= near + (1ull << a);
+            for (int i = a; i < a + n; i++) d[i] = 0xff000000u;
+        }
+    }
+    return 1;
+}
+
 void raster_poly(const draw_state *s, const vertex *v, int n) {
+    if (v[0].color == RASTER_OUTLINE && s->kind == 2) {
+        if (n == 4 && outline(s, v)) return;
+        static const float way[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+        for (int k = 0; k < 4; k++) {
+            vertex c[4];
+            for (int i = 0; i < n; i++) {
+                c[i] = v[i];
+                c[i].x += way[k][0] / s->target->scale;
+                c[i].y += way[k][1] / s->target->scale;
+                c[i].color = 0xff000000u;
+            }
+            raster_poly(s, c, n);
+        }
+        return;
+    }
     texture *d = s->target;
     int cx0 = s->cx0 > 0 ? s->cx0 : 0, cy0 = s->cy0 > 0 ? s->cy0 : 0;
     int cx1 = s->cx1 < d->sw ? s->cx1 : d->sw, cy1 = s->cy1 < d->sh ? s->cy1 : d->sh;

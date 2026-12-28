@@ -36,6 +36,24 @@ public static class MiyooMaps
         }
     }
 
+    // In place of MapData.Get. The game asks for the current room many times per frame, and compares names until it finds it.
+    sealed class Place { public List<LevelData> In; public string Name; public LevelData Is; }
+    static volatile Place last;
+
+    public static LevelData Room(MapData map, string name)
+    {
+        List<LevelData> rooms = map.Levels;
+        Place p = last;
+        if (p != null && p.In == rooms && (object)p.Name == (object)name) return p.Is;
+        for (int i = 0; i < rooms.Count; i++)
+            if (rooms[i].Name.Equals(name))
+            {
+                last = new Place { In = rooms, Name = name, Is = rooms[i] };
+                return rooms[i];
+            }
+        return null;
+    }
+
     static void Drop(MapData map)
     {
         // Menus show the berries of every chapter and ask for the name of their room. Each berry points to its whole room,
@@ -43,6 +61,7 @@ public static class MiyooMaps
         var rooms = new Dictionary<LevelData, LevelData>();
         if (map.Strawberries != null) foreach (var berry in map.Strawberries) Lighten(berry, rooms);
         foreach (var berry in map.Goldenberries) Lighten(berry, rooms);
+        last = null;
         map.Levels = null;
         map.Filler = null;
         map.Strawberries = null;

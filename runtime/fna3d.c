@@ -430,27 +430,44 @@ static void profile_start(void) {
     if (maps) fclose(maps);
     if (!spots && (spots = calloc(THREADS * 3, sizeof *spots))) sigaction(SIGPROF, &a, NULL);
 }
+/* Mono knows the names of code it has compiled itself */
+__attribute__((weak)) char *mono_pmip(void *);
 static void profile_write(void) {
     char path[512], line[512];
     if (!spots || !getenv("HOME")) return;
     signal(SIGPROF, SIG_IGN);
     snprintf(path, sizeof path, "%s/profile.txt", getenv("HOME"));
+    static const char *const names[THREADS * 3] = {"game", "render", "screen", "game-from", "render-from", "screen-from", "game-slow", "render-slow", "screen-slow"};
+    uint32_t *compiled = calloc(THREADS * 3 * SPOTS, 4);
     FILE *out = fopen(path, "w"), *maps = fopen("/proc/self/maps", "r");
     while (out && maps && fgets(line, sizeof line, maps)) {
         unsigned long from, to, offset;
         char mode[5], file[256] = "-";
         if (sscanf(line, "%lx-%lx %4s %lx %*s %*s %255[^\n]", &from, &to, mode, &offset, file) < 4 || mode[2] != 'x') continue;
         const char *name = strrchr(file, '/');
-        static const char *const names[THREADS * 3] = {"game", "render", "screen", "game-from", "render-from", "screen-from", "game-slow", "render-slow", "screen-slow"};
         for (int w = 0; w < THREADS * 3; w++)
             for (int k = 0; k < SPOTS; k++) {
                 unsigned long at = (unsigned long)spots[w].at[k] << 5;
                 if (spots[w].n[k] && at + 31 >= from && at < to) {
-                    fprintf(out, "%s %s %lx %u\n", names[w], name ? name + 1 : file, at - from + offset, spots[w].n[k]);
+                    if (!strcmp(file, "-") && mono_pmip && compiled) compiled[w * SPOTS + k] = spots[w].n[k];
+                    else fprintf(out, "%s %s %lx %u\n", names[w], name ? name + 1 : file, at - from + offset, spots[w].n[k]);
                     spots[w].n[k] = 0;
                 }
             }
     }
+    if (out) fflush(out);
+    for (int w = 0; w < THREADS * 3 && out && maps && compiled && mono_pmip; w++)
+        for (int k = 0; k < SPOTS; k++) {
+            if (!compiled[w * SPOTS + k]) continue;
+            uintptr_t at = (uintptr_t)spots[w].at[k] << 5;
+            char *name = mono_pmip((void *)(at | 16)), *end;
+            if (!name) { fprintf(out, "%s - %lx %u\n", names[w], (unsigned long)at, compiled[w * SPOTS + k]); continue; }
+            while (*name == ' ') name++;
+            if ((end = strstr(name, " + 0x"))) *end = 0;
+            for (char *c = name; *c; c++) if (*c == ' ') *c = '_';
+            fprintf(out, "%s compiled:%s 0 %u\n", names[w], name, compiled[w * SPOTS + k]);
+        }
+    free(compiled);
     if (out) { fprintf(out, "lost %u %u\n", spots[0].lost, spots[1].lost); fclose(out); }
     if (maps) fclose(maps);
 }
@@ -1477,18 +1494,45 @@ static draw_state state_of(const job *j) {
     return s;
 }
 
+/* Without perspective a vertex takes a third of the work of shade and to_screen, with the same result. */
+static int is_simple(const job *j) {
+    const float *m = j->matrix;
+    return j->type == 0 && j->has_matrix && m[12] == 0 && m[13] == 0 && m[14] == 0 && m[15] == 1 && j->in.pos_n == 3 && j->in.uv && j->in.uv_n == 2 && j->in.color && !j->in.color_float;
+}
+static int simple(const job *j, float k, int i, vertex *v) {
+    const inputs *in = &j->in;
+    const float *m = j->matrix;
+    if (i < in->first || i >= in->limit) return 0;
+    i -= in->first;
+    float p[3], uv[2];
+    memcpy(p, in->pos + (size_t)i * in->stride[0], 12);
+    memcpy(uv, in->uv + (size_t)i * in->stride[1], 8);
+    memcpy(&v->color, in->color + (size_t)i * in->stride[2], 4);
+    float x = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], y = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7];
+    v->x = ((x * 0.5f + 0.5f) * j->vp.w + j->vp.x) * k;
+    v->y = ((0.5f - y * 0.5f) * j->vp.h + j->vp.y) * k;
+    v->u = uv[0];
+    v->v = uv[1];
+    v->z = 0;
+    v->iw = 1;
+    return 1;
+}
+
+/* Is q the fourth corner of a parallelogram that begins with these three? Then put it in its place. */
+static int closes(vertex v[4], vertex q) {
+    if (!near_f(q.x, v[1].x + v[2].x - v[0].x, 0.01f) || !near_f(q.y, v[1].y + v[2].y - v[0].y, 0.01f) ||
+        !near_f(q.u, v[1].u + v[2].u - v[0].u, 1e-5f) || !near_f(q.v, v[1].v + v[2].v - v[0].v, 1e-5f)) return 0;
+    v[3] = v[2];
+    v[2] = q;
+    return 1;
+}
 /* Two triangles forming a parallelogram with even colour, as SpriteBatch sends. i: their six vertices; a, b and c: the
  * first three, ready. Leaves its corners in v, whose first three are filled in already. */
 static int is_quad(const job *j, const int i[6], const shaded *a, const shaded *b, const shaded *c, int depth, vertex v[4]) {
     shaded e;
     if (i[4] != i[2] || i[5] != i[1] || a->color != b->color || a->color != c->color || !shade(j, i[3], &e) || e.color != a->color ||
         fabsf(e.p[3] - a->p[3]) > 1e-5f || (depth && e.p[2] != a->p[2])) return 0;
-    vertex q = to_screen(j, &e);
-    if (!near_f(q.x, v[1].x + v[2].x - v[0].x, 0.01f) || !near_f(q.y, v[1].y + v[2].y - v[0].y, 0.01f) ||
-        !near_f(q.u, v[1].u + v[2].u - v[0].u, 1e-5f) || !near_f(q.v, v[1].v + v[2].v - v[0].v, 1e-5f)) return 0;
-    v[3] = v[2];
-    v[2] = q;
-    return 1;
+    return closes(v, to_screen(j, &e));
 }
 /* Whether the draw is one rectangle over all of its target */
 static int covers_target(const job *j, const draw_state *s, vertex v[4]) {
@@ -1549,6 +1593,24 @@ static void draw_polys(band *part) {
     }
 
 #define INDEX(n) index_at(j->index, j->wide, j->first, n)
+    if (!zb && is_simple(j)) {
+        float k = 1.0f / j->target->scale;
+        for (int p = 0; p < j->prims;) {
+            int o = p * 3, i1 = INDEX(o + 1), i2 = INDEX(o + 2), n = 3;
+            vertex v[4], e;
+            p++;
+            if (!simple(j, k, INDEX(o), &v[0]) || !simple(j, k, i1, &v[1]) || !simple(j, k, i2, &v[2])) { part->bad++; continue; }
+            if (p < j->prims && INDEX(o + 4) == i2 && INDEX(o + 5) == i1 && v[0].color == v[1].color && v[0].color == v[2].color &&
+                simple(j, k, INDEX(o + 3), &e) && e.color == v[0].color && closes(v, e)) { p++; n = 4; }
+            if (culled(j, v)) continue;
+            part->polys++;
+            if (nothing) continue;
+            draw_state c = s;
+            if (!part->thin || n != 4 || narrow(&c, v)) raster_poly(&c, v, n);
+            enclose(part, v, n);
+        }
+        return;
+    }
     for (int p = 0; p < j->prims;) {
         int o = j->type == 0 ? p * 3 : p, i0 = INDEX(o), i1 = INDEX(o + 1), i2 = INDEX(o + 2);
         shaded a, b, c;

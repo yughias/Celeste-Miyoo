@@ -124,6 +124,19 @@ class PatchGame
         foreach (var i in m.Body.Instructions.Where(x => x.OpCode == OpCodes.Leave)) if (blocks(i) == blocks((Instruction)i.Operand)) i.OpCode = OpCodes.Br;
     }
 
+    // Leave all of a method to another one, which takes the same arguments
+    static void Instead(MethodDefinition m, MethodReference by)
+    {
+        int skip = m.HasThis && by.Parameters.Count == m.Parameters.Count ? 1 : 0;
+        m.Body.ExceptionHandlers.Clear();
+        m.Body.Variables.Clear();
+        m.Body.Instructions.Clear();
+        var il = m.Body.GetILProcessor();
+        for (int i = skip; i < by.Parameters.Count + skip; i++) il.Emit(i == 0 ? OpCodes.Ldarg_0 : i == 1 ? OpCodes.Ldarg_1 : OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, by);
+        il.Emit(OpCodes.Ret);
+    }
+
     static int Main(string[] a)
     {
         if (a.Length != 3) { Console.Error.WriteLine("Usage: patch_game.exe IN.exe HELPER.dll OUT.exe"); return 2; }
@@ -199,7 +212,7 @@ class PatchGame
             {
                 var hits = Find(game, type, method).Body.Instructions.Where(i => Calls(i, "MTexture." + by)).ToList();
                 if (hits.Count != 1) throw new Exception(type + "." + method + " looks different");
-                var mine = look(by);
+                var mine = game.ImportReference(view.Methods.Single(x => x.Name == by && x.Parameters.Count == ((MethodReference)hits[0].Operand).Parameters.Count + 1));
                 if (((MethodReference)hits[0].Operand).Parameters.Select(x => x.ParameterType.FullName).SequenceEqual(mine.Parameters.Skip(1).Select(x => x.ParameterType.FullName)) == false)
                     throw new Exception(type + "." + method + " draws in another way");
                 hits[0].OpCode = OpCodes.Call;
@@ -355,10 +368,44 @@ class PatchGame
             il.Emit(OpCodes.Ret);
             scene.Body.GetILProcessor().InsertBefore(scene.Body.Instructions[0], Instruction.Create(OpCodes.Call, limb("Forget")));
 
+            // things that are looked up by name again and again
+            var room = Find(game, "Celeste.MapData", "Get");
+            if (room.Body.Instructions.Count(i => Calls(i, "String.Equals")) != 1 || room.Parameters.Count != 1) throw new Exception("MapData.Get looks different");
+            Instead(room, helper("Room"));
+            var picture = Find(game, "Monocle.Atlas", "get_Item");
+            var pictures = picture.Body.Instructions[1];
+            if (picture.Body.Instructions.Count != 5 || pictures.OpCode != OpCodes.Ldfld || !Calls(picture.Body.Instructions[3], "Dictionary`2.get_Item")) throw new Exception("Atlas looks different");
+            picture.Body.Instructions[3].OpCode = OpCodes.Call;
+            picture.Body.Instructions[3].Operand = look("Picture");
+            var replace = Find(game, "Monocle.Atlas", "set_Item");
+            replace.Body.GetILProcessor().InsertBefore(replace.Body.Instructions.Last(), Instruction.Create(OpCodes.Call, look("ForgetPictures")));
+
+            // snow in the wind, and the outlines of crystals
+            var flake = Find(game, "Celeste.WindSnowFG", "Render").Body.Instructions.Single(i => Calls(i, "MTexture.DrawCentered"));
+            if (((MethodReference)flake.Operand).Parameters.Count != 4) throw new Exception("WindSnowFG looks different");
+            flake.OpCode = OpCodes.Call;
+            flake.Operand = game.ImportReference(view.Methods.Single(x => x.Name == "DrawCentered" && x.Parameters.Count == 5));
+            var border = Find(game, "Celeste.CrystalStaticSpinner/Border", "DrawBorder");
+            if (!border.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldc_R4).Select(i => (float)i.Operand).SequenceEqual(new[] { 0f, -1, 0, 1, -1, 0, 1, 0 }) ||
+                border.Body.Instructions.Count(i => Calls(i, "Component.Render")) != 4) throw new Exception("the outlines of crystals look different");
+            Instead(border, look("Border"));
+
+            // Crystals bring two more objects each, which only hold pictures. In a large room thousands of them were asked to do nothing.
+            var active = game.ImportReference(game.GetType("Monocle.Entity").Fields.Single(f => f.Name == "Active"));
+            var frame = Find(game, "Celeste.CrystalStaticSpinner/Border", ".ctor");
+            il = frame.Body.GetILProcessor();
+            ret = frame.Body.Instructions.Last();
+            foreach (var i in new[] { il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Stfld, active) }) il.InsertBefore(ret, i);
+            var add = Find(game, "Celeste.CrystalStaticSpinner", "AddSprite");
+            var made2 = add.Body.Instructions.Single(i => i.OpCode == OpCodes.Newobj && ((MethodReference)i.Operand).DeclaringType.FullName == "Monocle.Entity");
+            il = add.Body.GetILProcessor();
+            LongJumps(add);
+            foreach (var i in new[] { il.Create(OpCodes.Stfld, active), il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Dup) }) il.InsertAfter(made2, i);
+
             int loops = CountLoops(game);
             if (loops < 100) throw new Exception("only " + loops + " loops over lists found");
             game.Write(a[2]);
-            Console.WriteLine("map loading, scene changes, scenery, pictures outside the screen, water, tentacles, " + searches + " searches for the player and " + loops + " loops adjusted");
+            Console.WriteLine("map loading, scene changes, scenery, pictures outside the screen, water, tentacles, crystals, snow, " + searches + " searches for the player and " + loops + " loops adjusted");
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine("this version of the game is not recognised: " + e.Message); return 1; }

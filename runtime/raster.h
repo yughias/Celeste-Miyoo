@@ -35,6 +35,8 @@ typedef struct texture {
     int sourced;              /* some grid takes pieces from it */
 } texture;
 
+/* A sprite in this colour stands for four black ones, each moved by one pixel: up, down, left and right. */
+#define RASTER_OUTLINE 0xff010203u
 /* x, y in stored target pixels; u, v from 0 to 1. z (0 near, 1 far) and iw (1 / w) only matter in raster_tri3. */
 typedef struct { float x, y, u, v; uint32_t color; float z, iw; } vertex;
 
