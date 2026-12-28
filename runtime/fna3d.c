@@ -118,6 +118,8 @@ typedef struct {
     uint32_t color;
     char fx[16];
     double game_ms, wait_ms, cpu_ms;
+    int where, left;          /* of a finished frame: see Miyoo_Note */
+    int calm;                 /* the player does not steer the character */
 } job;
 /* A draw, or one half of it: the rows from r0 to r1 of the target, with a private view of the depth buffer */
 typedef struct {
@@ -128,6 +130,7 @@ typedef struct {
     depth_buffer *zb, own;
     unsigned polys, bad;
     int thin;                 /* the texture's empty parts leave the target as it is */
+    int patience;             /* ms to wait for art from the card, or 0 for as long as it takes */
     int whole;                /* out: anything may have been drawn; if 0, only what lies inside the box */
     float box[4];
 } band;
@@ -146,11 +149,12 @@ static struct {
     unsigned last_swap;
     double waited, resumed;   /* time the game spent waiting; when it last got control back */
     double cpu, helped_cpu;   /* processor time of the game thread at the last swap, and what it spent on drawing since */
+    int where, left, steered; /* what the game said about the frame it is making */
 } Q;
 
 /* Timing, reported every REPORT frames to show where the time goes */
 enum { REPORT = 300, SCENE_MS = 12 };
-static struct { double draw, clear, show, game, wait, last, frame_max; unsigned frames, polys, draws, tiles, tiles_used, slow, shared, scenes; } S;
+static struct { double draw, clear, show, game, wait, last, frame_max; unsigned frames, polys, draws, tiles, tiles_used, tiles_late, slow, shared, scenes, left, holes; } S;
 static double now_ms(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -281,6 +285,40 @@ static void read_ahead(const char *path) {
         }
     if (fd >= 0) close(fd);
 }
+/* What takes up memory, for the log: kind of memory, in memory, swapped out */
+static void report_memory(void) {
+    enum { KINDS = 60 };
+    static struct { char name[40]; long here, out; } kind[KINDS];
+    FILE *f = fopen("/proc/self/smaps", "r");
+    char line[512];
+    int n = 0, k = -1;
+    memset(kind, 0, sizeof kind);
+    while (f && fgets(line, sizeof line, f)) {
+        unsigned long from, to;
+        char mode[5], path[256] = "";
+        long v;
+        if (sscanf(line, "%lx-%lx %4s %*s %*s %*s %255[^\n]", &from, &to, mode, path) >= 3) {
+            char name[40], *file = strrchr(path, '/');
+            snprintf(name, sizeof name, "%.33s%s", strstr(path, ".mtx") ? "(art)" : file ? file + 1 : *path ? path : to - from >= 1 << 20 ? "(large)" : "(small)", file && mode[1] == 'w' ? " data" : "");
+            if (n == KINDS - 1) strcpy(kind[n++].name, "(other)"); /* the last one takes what is left */
+            for (k = 0; k < n && strcmp(kind[k].name, name); k++) {}
+            if (k == n && n == KINDS) k = KINDS - 1;
+            if (k == n) strcpy(kind[n++].name, name);
+        } else if (k >= 0 && sscanf(line, "Rss: %ld", &v) == 1) kind[k].here += v;
+        else if (k >= 0 && sscanf(line, "Swap: %ld", &v) == 1) kind[k].out += v;
+    }
+    if (f) fclose(f);
+    char text[1024];
+    size_t used = 0;
+    for (int i = 0; i < 14; i++) {
+        int top = 0;
+        for (int j = 1; j < n; j++) if (kind[j].here + kind[j].out > kind[top].here + kind[top].out) top = j;
+        if (kind[top].here + kind[top].out < 256) break;
+        used += (size_t)snprintf(text + used, sizeof text - used, "%s %s %ld+%ld", i ? "," : "", kind[top].name, kind[top].here, kind[top].out);
+        kind[top].here = kind[top].out = 0;
+    }
+    if (used) fprintf(stderr, "MEMORY in KB, here+swapped:%s\n", text);
+}
 static _Atomic int warm_quit;
 static _Atomic unsigned frames_done;
 static void *keep_warm(void *arg) {
@@ -300,6 +338,7 @@ static void *keep_warm(void *arg) {
             __atomic_store_n(&K.kb, here * 4, __ATOMIC_RELAXED);
             __atomic_store_n(&K.lost, lost * 4, __ATOMIC_RELAXED);
         }
+        if (ready && round % 64 == 32) report_memory();
         fetch_swapped();
         getrusage(RUSAGE_THREAD, &b);
         __atomic_fetch_add(&K.reads, b.ru_majflt - a.ru_majflt, __ATOMIC_RELAXED);
@@ -320,19 +359,21 @@ static void card_kb(long *in, long *out) {
     *out = (long)(v[6] / 2);
 }
 static _Atomic int after_slow; /* the last frame took too long, but was not a stop */
+static _Atomic int making;     /* the game is making the objects of a room */
 static void report_frame(double show_start, const job *j) {
     double now = now_ms(), frame = S.last ? now - S.last : 0;
     static double total;
     S.show += now - show_start;
     S.game += j->game_ms;
     S.wait += j->wait_ms;
+    S.left += j->left;
     S.last = now;
     total += frame;
     if (frame > S.frame_max) S.frame_max = frame;
     if (frame > 36) S.slow++;
     after_slow = frame > 30 && frame < 80;
     static double draw_before;
-    static unsigned tiles_before, lines;
+    static unsigned tiles_before, late_before, absent_before, lines;
     static long faults_before, in_before, out_before, swap_before;
     struct rusage use;
     getrusage(RUSAGE_SELF, &use);
@@ -342,22 +383,26 @@ static void report_frame(double show_start, const job *j) {
     if (frame > 80 && lines < 400) {
         lines++;
         long swap = proc_value("/proc/self/status", "VmSwap:");
-        fprintf(stderr, "SLOW frame %u: %.0f ms | game %.0f (computing %.0f), waiting or helping %.0f | draw %.0f | tile loads %u, disk reads %ld | card: read %ld KB, wrote %ld KB | "
-                "swapped %ld KB (%+ld since the last slow frame), %ld MB free\n", G.frames, frame, j->game_ms, j->cpu_ms, j->wait_ms, S.draw - draw_before,
-                raster_tile_loads - tiles_before, reads - faults_before, in - in_before, out - out_before, swap, swap - swap_before, free_mb());
+        static const char *const names[8] = {"menu or loading", "play", "room change", "cutscene", "pause", "no player", "not steered", "just arrived"};
+        fprintf(stderr, "SLOW frame %u (%s%s): %.0f ms | game %.0f (computing %.0f), waiting or helping %.0f | draw %.0f | tile loads %u, disk reads %ld, art late %u | card: read %ld KB, wrote %ld KB | "
+                "swapped %ld KB (%+ld since the last slow frame), %ld MB free\n", G.frames, names[j->where & 7], j->where & 8 ? ", room made" : "", frame, j->game_ms, j->cpu_ms, j->wait_ms, S.draw - draw_before,
+                raster_tile_loads - tiles_before, reads - faults_before, raster_tiles_late - late_before, in - in_before, out - out_before, swap, swap - swap_before, free_mb());
         swap_before = swap;
     }
     in_before = in;
     out_before = out;
     draw_before = S.draw;
     tiles_before = raster_tile_loads;
+    late_before = raster_tiles_late;
+    if (raster_tiles_absent != absent_before) S.holes++;
+    absent_before = raster_tiles_absent;
     faults_before = reads;
     raster_next_frame();
     if (++S.frames < REPORT) return;
     double n = S.frames;
     fprintf(stderr, "FRAMES %u: %.1f ms each, worst %.0f, over 36 ms: %u | game %.1f, waiting or helping %.1f | draw %.1f clear %.1f screen %.1f | "
-            "draws %.0f (%.0f shared) polys %.0f tiles %.1f loaded of %.0f, 3D pictures %u | %ld MB free, %ld MB used, %ld MB swapped, code in memory %zu KB, dropped %zu KB (%ld reads), %zu KB fetched back\n", G.frames, total / n, S.frame_max, S.slow, S.game / n, S.wait / n, S.draw / n, S.clear / n, S.show / n,
-            S.draws / n, S.shared / n, (G.polys - S.polys) / n, (raster_tile_loads - S.tiles) / n, (raster_tiles_used - S.tiles_used) / n, S.scenes, free_mb(),
+            "draws %.0f (%.0f shared) polys %.0f tiles %.1f loaded of %.0f, late %u, 3D pictures %u | incomplete %u, steps left out %u | %ld MB free, %ld MB used, %ld MB swapped, code in memory %zu KB, dropped %zu KB (%ld reads), %zu KB fetched back\n", G.frames, total / n, S.frame_max, S.slow, S.game / n, S.wait / n, S.draw / n, S.clear / n, S.show / n,
+            S.draws / n, S.shared / n, (G.polys - S.polys) / n, (raster_tile_loads - S.tiles) / n, (raster_tiles_used - S.tiles_used) / n, raster_tiles_late - S.tiles_late, S.scenes, S.holes, S.left, free_mb(),
             proc_value("/proc/self/status", "VmRSS:") / 1024, proc_value("/proc/self/status", "VmSwap:") / 1024,
             __atomic_load_n(&K.kb, __ATOMIC_RELAXED), __atomic_load_n(&K.lost, __ATOMIC_RELAXED), __atomic_load_n(&K.reads, __ATOMIC_RELAXED), __atomic_load_n(&K.back, __ATOMIC_RELAXED));
     report_costs(n);
@@ -368,6 +413,7 @@ static void report_frame(double show_start, const job *j) {
     S.polys = G.polys;
     S.tiles = raster_tile_loads;
     S.tiles_used = raster_tiles_used;
+    S.tiles_late = raster_tiles_late;
     total = 0;
 }
 
@@ -383,9 +429,10 @@ static void warnf(const char *what) {
  * Every 5 ms of processor time of the game and render threads, note the running code. The counts go to profile.txt in
  * the save folder at the end: thread, file, offset, count. Samples in the C library, mostly copying, are also counted at
  * the place that called it, as thread "game-from" or "render-from". What runs after a frame that took too long is counted
- * once more as "game-slow" or "render-slow", which shows what is different in heavy rooms. */
+ * once more as "game-slow" or "render-slow", which shows what is different in heavy rooms, and what runs while a room is
+ * being made as "game-making". */
 #ifdef __arm__
-enum { SPOTS = 8192, GAME = 0, RENDER, SCREEN, THREADS };
+enum { SPOTS = 8192, GAME = 0, RENDER, SCREEN, THREADS, TABLES = 4 * THREADS };
 static struct { uint32_t at[SPOTS], n[SPOTS], lost; } *spots;
 static __thread int profiled;
 static uint32_t libc_from, libc_to;
@@ -393,9 +440,10 @@ static void note_code(int sig, siginfo_t *info, void *context) {
     (void)sig; (void)info;
     uint32_t pc = ((ucontext_t *)context)->uc_mcontext.arm_pc, caller = ((ucontext_t *)context)->uc_mcontext.arm_lr;
     if (!profiled) return;
-    for (int from = 0; from < 3; from++) {
+    for (int from = 0; from < 4; from++) {
         if (from == 1 && !(pc >= libc_from && pc < libc_to)) continue;
         if (from == 2 && !after_slow) continue;
+        if (from == 3 && !(making && profiled == GAME + 1)) continue;
         uint32_t at = (from == 1 ? caller : pc) >> 5, k = at * 2654435761u >> 19;
         typeof(*spots) *s = &spots[profiled - 1 + from * THREADS];
         int i = 0;
@@ -428,7 +476,7 @@ static void profile_start(void) {
         if (strstr(line, "/libc.so.6") && sscanf(line, "%lx-%lx %4s", &from, &to, mode) == 3 && mode[2] == 'x') { libc_from = from; libc_to = to; }
     }
     if (maps) fclose(maps);
-    if (!spots && (spots = calloc(THREADS * 3, sizeof *spots))) sigaction(SIGPROF, &a, NULL);
+    if (!spots && (spots = calloc(TABLES, sizeof *spots))) sigaction(SIGPROF, &a, NULL);
 }
 /* Mono knows the names of code it has compiled itself */
 __attribute__((weak)) char *mono_pmip(void *);
@@ -437,15 +485,15 @@ static void profile_write(void) {
     if (!spots || !getenv("HOME")) return;
     signal(SIGPROF, SIG_IGN);
     snprintf(path, sizeof path, "%s/profile.txt", getenv("HOME"));
-    static const char *const names[THREADS * 3] = {"game", "render", "screen", "game-from", "render-from", "screen-from", "game-slow", "render-slow", "screen-slow"};
-    uint32_t *compiled = calloc(THREADS * 3 * SPOTS, 4);
+    static const char *const names[TABLES] = {"game", "render", "screen", "game-from", "render-from", "screen-from", "game-slow", "render-slow", "screen-slow", "game-making", "-", "-"};
+    uint32_t *compiled = calloc(TABLES * SPOTS, 4);
     FILE *out = fopen(path, "w"), *maps = fopen("/proc/self/maps", "r");
     while (out && maps && fgets(line, sizeof line, maps)) {
         unsigned long from, to, offset;
         char mode[5], file[256] = "-";
         if (sscanf(line, "%lx-%lx %4s %lx %*s %*s %255[^\n]", &from, &to, mode, &offset, file) < 4 || mode[2] != 'x') continue;
         const char *name = strrchr(file, '/');
-        for (int w = 0; w < THREADS * 3; w++)
+        for (int w = 0; w < TABLES; w++)
             for (int k = 0; k < SPOTS; k++) {
                 unsigned long at = (unsigned long)spots[w].at[k] << 5;
                 if (spots[w].n[k] && at + 31 >= from && at < to) {
@@ -456,7 +504,7 @@ static void profile_write(void) {
             }
     }
     if (out) fflush(out);
-    for (int w = 0; w < THREADS * 3 && out && maps && compiled && mono_pmip; w++)
+    for (int w = 0; w < TABLES && out && maps && compiled && mono_pmip; w++)
         for (int k = 0; k < SPOTS; k++) {
             if (!compiled[w * SPOTS + k]) continue;
             uintptr_t at = (uintptr_t)spots[w].at[k] << 5;
@@ -731,6 +779,7 @@ API void *FNA3D_CreateDevice(present_params *p, uint8_t debug) {
     Q.on = Q.ring && !(thread && *thread == '0') && !pthread_create(&Q.thread, NULL, render_loop, NULL);
     const char *split = getenv("FNA3D_SPLIT");
     P3.on = Q.on && !(split && *split == '0');
+    if (Q.on) raster_start_reader();
     Q.resumed = now_ms();
     Q.cpu = cpu_ms();
     static pthread_t warm;
@@ -751,6 +800,7 @@ API void FNA3D_DestroyDevice(void *d) {
         Q.on = 0;
         unlock();
     }
+    raster_stop_reader();
     fprintf(stderr, "FNA3D: %u frames, %u polygons, %u tile loads, %u empty layers, %u shared draws, %u draws without depth test, %u skipped draws\n",
             G.frames, G.polys, raster_tile_loads, G.skipped, G.shared, G.depth_draws, G.bad_draws + G.bad_calls);
     wait_shown();
@@ -885,6 +935,9 @@ API void FNA3D_SwapBuffers(void *d, rect *src, rect *dst, void *window) {
     memset(&j, 0, sizeof j);
     j.kind = SWAP;
     j.wait_ms = Q.waited;
+    j.where = Q.where;
+    j.left = Q.left;
+    Q.where = Q.left = 0;
     j.game_ms = now_ms() - Q.resumed - Q.waited;
     Q.waited = 0;
     double cpu = cpu_ms();
@@ -979,6 +1032,7 @@ static void run_clear(const job *j) {
         j->zb->lo = j->zb->hi = j->depth;
     }
     if (j->options & 1) {
+        if (t->cleared != G.frames + 1) { t->cleared_before = t->cleared; t->cleared = G.frames + 1; }
         t->bounded = !j->color;
         memset(t->part, 0, sizeof t->part);
     }
@@ -1057,6 +1111,14 @@ API int32_t Miyoo_SetGrid(texture *t, texture *from, const cell *cells, int32_t 
     unlock();
     return 1;
 }
+/* From MiyooHelper.dll, before each picture. what: 0 where the game is (1: the player steers the character; the others are in
+ * report_frame), + 8 if it has made a room for this frame; 1 how many of its steps were left out after a stop; 2 whether it is
+ * making a room at this moment. */
+API void Miyoo_Note(int32_t what, int32_t value) {
+    if (what == 0) { Q.where = value; Q.steered = (value & 7) == 1; }
+    else if (what == 1) Q.left += value;
+    else making = value;
+}
 API void FNA3D_SetTextureData2D(void *d, texture *t, int32_t x, int32_t y, int32_t w, int32_t h, int32_t level, void *data, int32_t len) {
     (void)d;
     if (!t || level) return;
@@ -1094,6 +1156,7 @@ API void FNA3D_GetTextureData2D(void *d, texture *t, int32_t x, int32_t y, int32
     scene_finish();
     wait_idle(); /* reading converted art uses the renderer's tile cache */
     settle(t);
+    raster_patience(0, 0);
     for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++) {
             uint32_t c = t->px || t->map || t->cells ? texture_get(t, (x + i) / t->scale, (y + j) / t->scale) : 0;
@@ -1581,6 +1644,7 @@ static void draw_polys(band *part) {
     depth_buffer *zb = part->zb;
     int nothing = part->nothing, z0 = part->r0 * s.target->sw, z1 = part->r1 * s.target->sw;
     s.cache = part->cache;
+    raster_patience(s.cache, part->patience);
     if (s.cy0 < part->r0) s.cy0 = part->r0;
     if (s.cy1 > part->r1) s.cy1 = part->r1;
     if (part->quad) {
@@ -1691,6 +1755,9 @@ static void draw_shared(const job *j) {
     all.thin = j->tex && j->tex->px && j->tex->bounded && !j->wrap_u && !j->wrap_v && !j->blend.func && !j->blend.afunc && (dst == 0 || dst == 3 || dst == 5) && (adst == 0 || adst == 3 || adst == 5);
     all.box[0] = all.box[1] = 1e9f;
     all.box[2] = all.box[3] = -1e9f;
+    /* Art that is still on the card: a target cleared in this frame and the last is drawn again in the next one, so parts may be
+     * missing for a moment. While the player steers, that is better than a stop. Otherwise only when the card hangs. */
+    if (t->cleared == G.frames + 1 && t->cleared_before == G.frames && G.frames) all.patience = j->calm ? 1000 : 20;
     if (all.nothing) G.skipped++;
     if (all.nothing && (!zb || !j->zwrite)) return;
     int blank = t->blank;
@@ -1928,6 +1995,7 @@ static void draw_call(int type, int base, int first, int prims, buffer *ib, int 
     if (ib && !in_range(ib, (int64_t)first * (wide ? 4 : 2), (int64_t)count * (wide ? 4 : 2))) { G.bad_calls++; return; }
     j.type = type; j.first = first; j.prims = prims; j.wide = wide;
     j.index = ib ? ib->data : NULL;
+    j.calm = !Q.steered;
     j.target = G.target; j.zb = G.zb; j.vp = G.vp; j.scissor = G.scissor; j.blend = G.blend;
     j.scissor_on = G.rs.scissor; j.cull = G.rs.cull;
     j.ztest = G.ztest; j.zwrite = G.zwrite; j.zfunc = G.zfunc;

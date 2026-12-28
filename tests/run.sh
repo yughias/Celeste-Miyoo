@@ -91,6 +91,17 @@ gcc -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment -Wall
 ASAN_OPTIONS=detect_leaks=0 "$t/tiles" "${tiles[@]}"
 gcc -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize=alignment -Wall -Wextra tests/strip_test.c -o "$t/strips" -lm
 ASAN_OPTIONS=detect_leaks=0 "$t/strips" "$t/pattern.mtx"
+for check in address,undefined thread; do # art that comes late from the card, and buttons pressed while the game stands still
+    gcc -std=gnu11 -g -O1 -fsanitize=$check -fno-sanitize=alignment -Wall -Wextra -Wl,--wrap=mincore,--wrap=madvise runtime/fna3d.c runtime/raster.c tests/card_test.c -o "$t/card" -lm -lpthread
+    for mode in 0 1; do
+        FNA3D_FB=0 FNA3D_THREAD=$mode ASAN_OPTIONS=detect_leaks=0 timeout 120 setarch -R "$t/card" "$t/pattern.ref" 2> "$t/err" || { grep -v 'FRAMES\|SLOW' "$t/err" | head -40; exit 1; }
+        ! grep -E 'ERROR|WARNING|runtime error' -A 30 "$t/err" || exit 1
+    done
+    grep '^card:' "$t/err" || true
+    gcc -std=gnu11 -g -O1 -fsanitize=$check -Wall -Wextra tests/input_test.c -o "$t/input" -lpthread
+    rm -f "$t/buttons"
+    timeout 60 setarch -R "$t/input" "$t"
+done
 if [ $# -gt 1 ]; then
     echo "== sound"
     gcc -std=gnu11 -O2 -Wall -Wextra runtime/player.c -o "$t/player" -lm

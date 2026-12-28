@@ -124,6 +124,92 @@ class PatchGame
         foreach (var i in m.Body.Instructions.Where(x => x.OpCode == OpCodes.Leave)) if (blocks(i) == blocks((Instruction)i.Operand)) i.OpCode = OpCodes.Br;
     }
 
+    // The game keeps the squares of a map in blocks of 50x50, most of which are nearly empty. Blocks of 25x25, made only for
+    // squares that hold something, take a third less memory. What walks over blocks of 50 still does, so that the random
+    // choices between similar tiles stay the same.
+    static void SmallerGrids(ModuleDefinition game)
+    {
+        const int Old = 50, New = 25;
+        var map = game.GetType("Monocle.VirtualMap`1");
+        Func<string, int, MethodDefinition> method = (n, parameters) => map.Methods.Single(x => x.Name == n && x.Parameters.Count == parameters);
+        var set = method("set_Item", 3);
+        foreach (var m in new[] { map.Methods.Single(x => x.IsConstructor && x.Parameters.Count == 3), method("get_Item", 2), set })
+        {
+            var sizes = m.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldc_I4_S && (sbyte)i.Operand == Old).ToList();
+            if (sizes.Count != (m == set ? 8 : m.IsConstructor ? 2 : 4)) throw new Exception("VirtualMap." + m.Name + " looks different");
+            foreach (var i in sizes) i.Operand = (sbyte)New;
+        }
+        foreach (var n in new[] { "AnyInSegment", "InSegment", "GetSegment" }) // they count in blocks
+            if (game.GetTypes().SelectMany(t => t.Methods).Where(x => x.HasBody).SelectMany(x => x.Body.Instructions).Any(i => Calls(i, "VirtualMap`1." + n)))
+                throw new Exception("VirtualMap." + n + " is used");
+
+        // set_Item: nothing to do for an empty square where there is no block
+        var body = set.Body.Instructions;
+        int at = body.IndexOf(body.First(i => i.OpCode.FlowControl == FlowControl.Cond_Branch));
+        var empty = (FieldReference)body.First(i => i.OpCode == OpCodes.Ldfld && ((FieldReference)i.Operand).Name == "EmptyValue").Operand;
+        var segments = (FieldReference)body.First(i => i.OpCode == OpCodes.Ldfld && ((FieldReference)i.Operand).Name == "segments").Operand;
+        var get = (MethodReference)body.First(i => i.OpCode == OpCodes.Call && ((MethodReference)i.Operand).Name == "Get").Operand;
+        if (body[at].OpCode != OpCodes.Brtrue && body[at].OpCode != OpCodes.Brtrue_S) throw new Exception("VirtualMap.set_Item looks different");
+        LongJumps(set);
+        var il = set.Body.GetILProcessor();
+        var next = body[at + 1];
+        var same = game.ImportReference(typeof(object).GetMethod("Equals", new[] { typeof(object), typeof(object) }));
+        foreach (var i in new[] { il.Create(OpCodes.Ldarg_3), il.Create(OpCodes.Box, map.GenericParameters[0]), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, empty),
+            il.Create(OpCodes.Box, map.GenericParameters[0]), il.Create(OpCodes.Call, same), il.Create(OpCodes.Brfalse, next), il.Create(OpCodes.Ret) }) il.InsertBefore(next, i);
+
+        // AnyInSegmentAtTile: is anything in the block of 50x50 around this square?
+        var any = method("AnyInSegmentAtTile", 2);
+        if (any.Body.Instructions.Count(i => i.OpCode == OpCodes.Ldc_I4_S && (sbyte)i.Operand == Old) != 2 || any.Body.Variables.Count != 2) throw new Exception("VirtualMap.AnyInSegmentAtTile looks different");
+        var columns = On(map, "SegmentColumns", segments);
+        var rows = On(map, "SegmentRows", segments);
+        any.Body.Instructions.Clear();
+        il = any.Body.GetILProcessor();
+        for (int k = 0; k < 2; k++)
+        {
+            il.Emit(k == 0 ? OpCodes.Ldarg_1 : OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldc_I4_S, (sbyte)Old);
+            il.Emit(OpCodes.Div);
+            il.Emit(OpCodes.Ldc_I4_2);
+            il.Emit(OpCodes.Mul);
+            il.Emit(k == 0 ? OpCodes.Stloc_0 : OpCodes.Stloc_1);
+        }
+        for (int k = 0; k < 4; k++)
+        {
+            var skip = il.Create(OpCodes.Nop);
+            for (int side = 0; side < 2; side++)
+            {
+                if ((k >> side & 1) == 0) continue;
+                il.Emit(side == 0 ? OpCodes.Ldloc_0 : OpCodes.Ldloc_1);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, side == 0 ? columns : rows);
+                il.Emit(OpCodes.Bge, skip);
+            }
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, segments);
+            for (int side = 0; side < 2; side++)
+            {
+                il.Emit(side == 0 ? OpCodes.Ldloc_0 : OpCodes.Ldloc_1);
+                if ((k >> side & 1) == 0) continue;
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Add);
+            }
+            il.Emit(OpCodes.Call, get);
+            il.Emit(OpCodes.Brfalse, skip);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ret);
+            il.Append(skip);
+        }
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+    }
+
+    static FieldReference On(TypeDefinition map, string name, FieldReference model)
+    {
+        return new FieldReference(name, map.Fields.Single(f => f.Name == name).FieldType, model.DeclaringType);
+    }
+
     // Leave all of a method to another one, which takes the same arguments
     static void Instead(MethodDefinition m, MethodReference by)
     {
@@ -171,6 +257,30 @@ class PatchGame
             var calls = scene.Body.Instructions.Where(i => Calls(i, "GC.Collect") || Calls(i, "GC.WaitForPendingFinalizers")).ToList();
             if (calls.Count != 2) throw new Exception("Engine.OnSceneTransition looks different");
             foreach (var i in calls) { i.OpCode = OpCodes.Nop; i.Operand = null; }
+
+            // Finished timers wait in lists to be used again, and still point to what they did last: a whole level that is over.
+            il = scene.Body.GetILProcessor();
+            var start = scene.Body.Instructions[0];
+            foreach (var name in new[] { "Monocle.Tween cached", "Monocle.Alarm cached", "Monocle.Wiggler cache", "Celeste.Solid riders" })
+            {
+                var list = game.GetType(name.Split(' ')[0]).Fields.Single(f => f.Name == name.Split(' ')[1] && f.IsStatic);
+                list.IsPublic = true;
+                var any = game.ImportReference(list.FieldType.Resolve().Methods.Single(x => x.Name == "Clear" && x.Parameters.Count == 0));
+                il.InsertBefore(start, il.Create(OpCodes.Ldsfld, list));
+                il.InsertBefore(start, il.Create(OpCodes.Callvirt, On(list.FieldType, any)));
+            }
+            foreach (var name in new[] { "Celeste.MenuOptions menu", "Celeste.TalkComponent PlayerOver" })
+            {
+                var last = game.GetType(name.Split(' ')[0]).Fields.Single(f => f.Name == name.Split(' ')[1] && f.IsStatic);
+                last.IsPublic = true;
+                il.InsertBefore(start, il.Create(OpCodes.Ldnull));
+                il.InsertBefore(start, il.Create(OpCodes.Stsfld, last));
+            }
+            il.InsertBefore(start, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(start, il.Create(OpCodes.Ldarg_2));
+            il.InsertBefore(start, il.Create(OpCodes.Call, helper("Between")));
+
+            SmallerGrids(game);
 
             // scenery: draw it in large pieces
             var tiles = ModuleDefinition.ReadModule(a[1]).GetType("MiyooTiles");
@@ -402,10 +512,41 @@ class PatchGame
             LongJumps(add);
             foreach (var i in new[] { il.Create(OpCodes.Stfld, active), il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Dup) }) il.InsertAfter(made2, i);
 
+            // time that was lost, the clean-up of memory when a room is made, and the order of objects
+            var time = ModuleDefinition.ReadModule(a[1]).GetType("MiyooTime");
+            Func<string, MethodReference> clock = n => game.ImportReference(time.Methods.Single(x => x.Name == n));
+            var step = Find(game, "Celeste.Celeste", "Update");
+            var drawing = Find(game, "Monocle.Engine", "Draw");
+            if (step.Body.Instructions.Count(i => Calls(i, "Engine.Update")) != 1 || drawing.Body.Instructions.Count(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "RenderCore") != 1)
+                throw new Exception("the main loop looks different");
+            il = step.Body.GetILProcessor();
+            first = step.Body.Instructions[0];
+            foreach (var i in new[] { il.Create(OpCodes.Call, clock("Skip")), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret) }) il.InsertBefore(first, i);
+            drawing.Body.GetILProcessor().InsertBefore(drawing.Body.Instructions[0], Instruction.Create(OpCodes.Call, clock("Shown")));
+
+            var make = Find(game, "Celeste.Level", "LoadLevel");
+            ret = make.Body.Instructions.Last();
+            if (ret.OpCode != OpCodes.Ret || make.Body.Instructions.Count(i => i.OpCode == OpCodes.Ret) != 1 ||
+                !make.Parameters.Select(x => x.ParameterType.FullName).SequenceEqual(clock("Made").Parameters.Skip(1).Select(x => x.ParameterType.FullName)))
+                throw new Exception("Level.LoadLevel looks different");
+            il = make.Body.GetILProcessor();
+            il.InsertBefore(make.Body.Instructions[0], il.Create(OpCodes.Call, clock("Making")));
+            ret.OpCode = OpCodes.Ldarg_0; // in place, as code before it may jump there
+            foreach (var i in new[] { il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, clock("Made")), il.Create(OpCodes.Ret) }) il.Append(i);
+
+            foreach (var name in new[] { "Monocle.EntityList", "Monocle.TagLists" })
+            {
+                var sorts = Find(game, name, "UpdateLists").Body.Instructions.Where(i => Calls(i, "List`1.Sort")).ToList();
+                if (sorts.Count != 1 || !(sorts[0].Previous.Operand is FieldReference) || ((FieldReference)sorts[0].Previous.Operand).Name != "CompareDepth")
+                    throw new Exception(name + " looks different");
+                sorts[0].OpCode = OpCodes.Call;
+                sorts[0].Operand = clock("Sort");
+            }
+
             int loops = CountLoops(game);
             if (loops < 100) throw new Exception("only " + loops + " loops over lists found");
             game.Write(a[2]);
-            Console.WriteLine("map loading, scene changes, scenery, pictures outside the screen, water, tentacles, crystals, snow, " + searches + " searches for the player and " + loops + " loops adjusted");
+            Console.WriteLine("map loading, scene changes, steps after a stop, clean-up, scenery, pictures outside the screen, water, tentacles, crystals, snow, grids, " + searches + " searches for the player and " + loops + " loops adjusted");
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine("this version of the game is not recognised: " + e.Message); return 1; }

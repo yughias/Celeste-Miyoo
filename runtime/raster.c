@@ -1,23 +1,33 @@
 #include "raster.h"
 #include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
 #endif
 
 enum { T = 64, N = T * T, HEAD = 20, RUN = 640 };
-typedef struct { texture *t; int tile; unsigned used; } slot_t;
+typedef struct { texture *t; int tile; unsigned used, partly; } slot_t; /* partly: 1 + the frame in which it was made without all of its pieces, or 0 */
 typedef struct { uint8_t empty[T], opaque[T], half; } mark_t; /* per cached tile and row: one bit for every 8 pixels. half: has half-clear pixels */
-static struct { slot_t *slots; uint32_t *pool; mark_t *marks; unsigned tick, frame, now, before; } C[CACHES]; /* now, before: tick when this frame and the last began */
+static struct {
+    slot_t *slots;
+    uint32_t *pool;
+    mark_t *marks;
+    unsigned tick, frame, now, before; /* now, before: tick when this frame and the last began */
+    int patience;             /* how many ms of a frame may be spent waiting for the card; after that, leave out what is not there. 0: no limit */
+    unsigned absent;          /* how often something was left out */
+    double waited;            /* for the card in this frame, in ms */
+} C[CACHES];
 static unsigned frame;
 void raster_next_frame(void) { __atomic_fetch_add(&frame, 1, __ATOMIC_RELAXED); }
 static int nslots;
-unsigned raster_tile_loads, raster_tiles_used;
+unsigned raster_tile_loads, raster_tiles_used, raster_tiles_late, raster_tiles_absent;
 
 int raster_init(size_t bytes) {
     if (C[0].pool) return 1;
@@ -120,6 +130,127 @@ static void mark_tile(const uint32_t *p, mark_t *m) {
     }
 }
 
+/* ---- art that is still on the card ----
+ * Files are mapped, so a tile that is not in memory would be read when it is drawn, and the game would stop until the card
+ * answers: mostly for a few milliseconds, but now and then for a quarter of a second or more. A second thread reads such
+ * tiles instead. Drawing waits for it a little and then goes on without them; they appear as soon as they are there. This
+ * is only for pictures that are drawn again in every frame. All others wait as long as it takes. */
+enum { ASKED = 64, PAGE = 4096, BLOCK = 32 << 10 };
+static const uint32_t bytes_of[7] = {0, 4, 64 + N / 2, 1024 + N, N * 4, N * 2, N * 3}; /* a tile of each kind */
+static struct {
+    pthread_mutex_t m;
+    pthread_cond_t ask, got;
+    struct { texture *t; int tile; } list[ASKED];
+    int n, on, quit;
+    const texture *reading;
+    pthread_t thread;
+} A = {.m = PTHREAD_MUTEX_INITIALIZER, .ask = PTHREAD_COND_INITIALIZER};
+
+static const uint8_t *tile_data(const texture *t, int i, size_t *len) {
+    const uint8_t *e = t->map + HEAD + i * 8;
+    *len = bytes_of[rd32(e + 4)];
+    return t->map + rd32(e);
+}
+static int in_memory(const texture *t, int i) {
+    unsigned char here[N * 4 / PAGE + 2];
+    size_t len;
+    const uint8_t *at = tile_data(t, i, &len);
+    uintptr_t from = (uintptr_t)at & ~(uintptr_t)(PAGE - 1);
+    size_t n = (uintptr_t)at + len - from;
+    if (mincore((void *)from, n, here)) return 1; /* no way to tell */
+    for (size_t k = 0; k < (n + PAGE - 1) / PAGE; k++) if (!(here[k] & 1)) return 0;
+    return 1;
+}
+static void *read_art(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&A.m);
+    for (;;) {
+        while (!A.n && !A.quit) pthread_cond_wait(&A.ask, &A.m);
+        if (A.quit) break;
+        texture *t = A.list[0].t;
+        int i = A.list[0].tile;
+        memmove(A.list, A.list + 1, (size_t)--A.n * sizeof *A.list);
+        A.reading = t;
+        pthread_mutex_unlock(&A.m);
+        size_t len;
+        const uint8_t *at = tile_data(t, i, &len);
+        /* The card takes about as long for 32 KB as for 4, and the tiles nearby are often next. */
+        for (size_t from = (size_t)(at - t->map) & ~(size_t)(BLOCK - 1); from < (size_t)(at - t->map) + len; from += BLOCK)
+            if (madvise((void *)(t->map + from), t->map_len - from < BLOCK ? t->map_len - from : BLOCK, MADV_WILLNEED)) break;
+        for (size_t k = 0; k < len; k += PAGE) (void)*(volatile const uint8_t *)(at + k); /* this waits */
+        (void)*(volatile const uint8_t *)(at + len - 1);
+        pthread_mutex_lock(&A.m);
+        __atomic_store_n(&t->asked[i], 0, __ATOMIC_RELEASE);
+        A.reading = NULL;
+        pthread_cond_broadcast(&A.got);
+    }
+    pthread_mutex_unlock(&A.m);
+    return NULL;
+}
+void raster_start_reader(void) {
+    pthread_condattr_t a;
+    if (A.on) return;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&A.got, &a);
+    A.quit = 0;
+    A.on = !pthread_create(&A.thread, NULL, read_art, NULL);
+}
+void raster_stop_reader(void) {
+    if (!A.on) return;
+    pthread_mutex_lock(&A.m);
+    A.quit = 1;
+    pthread_cond_signal(&A.ask);
+    pthread_mutex_unlock(&A.m);
+    pthread_join(A.thread, NULL);
+    for (; A.n > 0; A.n--) A.list[A.n - 1].t->asked[A.list[A.n - 1].tile] = 0;
+    A.on = 0;
+}
+void raster_patience(int cache, int ms) { C[cache].patience = A.on ? ms : 0; }
+
+/* Whether a tile of a file can be drawn now */
+static int there(texture *t, int i, int c) {
+    if (!C[c].patience) return 1;
+    uint8_t *asked = &t->asked[i];
+    if (!__atomic_load_n(asked, __ATOMIC_ACQUIRE)) {
+        if (in_memory(t, i)) return 1;
+        pthread_mutex_lock(&A.m);
+        int room = A.n < ASKED;
+        if (room && !__atomic_load_n(asked, __ATOMIC_RELAXED)) {
+            A.list[A.n].t = t;
+            A.list[A.n++].tile = i;
+            __atomic_store_n(asked, 1, __ATOMIC_RELAXED);
+            pthread_cond_signal(&A.ask);
+        }
+        pthread_mutex_unlock(&A.m);
+        if (!room) return 0; /* ask again in the next frame */
+    }
+    if (C[c].waited < C[c].patience) {
+        struct timespec from, until, now;
+        clock_gettime(CLOCK_MONOTONIC, &from);
+        until = from;
+        until.tv_nsec += (long)((C[c].patience - C[c].waited) * 1e6); /* at most a second */
+        if (until.tv_nsec >= 1000000000) { until.tv_nsec -= 1000000000; until.tv_sec++; }
+        pthread_mutex_lock(&A.m);
+        while (__atomic_load_n(asked, __ATOMIC_RELAXED) && !pthread_cond_timedwait(&A.got, &A.m, &until)) {}
+        pthread_mutex_unlock(&A.m);
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        C[c].waited += (now.tv_sec - from.tv_sec) * 1e3 + (now.tv_nsec - from.tv_nsec) / 1e6;
+    }
+    uint8_t first = 1;
+    if (!__atomic_load_n(asked, __ATOMIC_ACQUIRE)) return 1;
+    if (__atomic_compare_exchange_n(asked, &first, 2, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) __atomic_fetch_add(&raster_tiles_late, 1, __ATOMIC_RELAXED);
+    return 0;
+}
+static void forget_asked(texture *t) {
+    pthread_mutex_lock(&A.m);
+    int n = 0;
+    for (int k = 0; k < A.n; k++) if (A.list[k].t != t) A.list[n++] = A.list[k];
+    A.n = n;
+    while (A.reading == t) pthread_cond_wait(&A.got, &A.m);
+    pthread_mutex_unlock(&A.m);
+}
+
 static const uint32_t *get_tile(texture *t, int i, int c);
 static void compose_tile(const texture *t, int i, int c, uint32_t *out) {
     texture *f = t->from;
@@ -161,16 +292,27 @@ static int place(int c) {
     return most < before && least < now ? drawn : oldest;
 }
 
-/* NULL for an empty tile */
+/* NULL for an empty tile, or one that has to be left out for now */
 static const uint32_t *get_tile(texture *t, int i, int c) {
     static uint32_t made[CACHES][N];
     if (t->cells ? !t->from || !t->filled[i] : !rd32(t->map + HEAD + i * 8 + 4)) return NULL;
     slot_t *slots = C[c].slots;
     int s = t->slot[c * t->tiles + i];
     unsigned f = __atomic_load_n(&frame, __ATOMIC_RELAXED);
-    if (C[c].frame != f) { C[c].before = C[c].now; C[c].now = C[c].tick; C[c].frame = f; }
+    if (C[c].frame != f) { C[c].before = C[c].now; C[c].now = C[c].tick; C[c].frame = f; C[c].waited = 0; }
+    if (s >= 0 && slots[s].partly && (slots[s].partly != f + 1 || !C[c].patience)) { /* try again to get all of it */
+        t->slot[c * t->tiles + i] = -1;
+        slots[s].t = NULL;
+        s = -1;
+    }
     if (s < 0) {
+        unsigned absent = C[c].absent;
         if (t->cells) compose_tile(t, i, c, made[c]); /* first, as it may need places in the cache itself */
+        else if (!there(t, i, c)) {
+            C[c].absent++;
+            __atomic_fetch_add(&raster_tiles_absent, 1, __ATOMIC_RELAXED);
+            return NULL;
+        }
         s = place(c);
         if (slots[s].t) slots[s].t->slot[c * slots[s].t->tiles + slots[s].tile] = -1;
         uint32_t *to = C[c].pool + (size_t)s * N;
@@ -180,6 +322,7 @@ static const uint32_t *get_tile(texture *t, int i, int c) {
         __atomic_fetch_add(&raster_tile_loads, 1, __ATOMIC_RELAXED);
         slots[s].t = t;
         slots[s].tile = i;
+        slots[s].partly = absent != C[c].absent ? f + 1 : 0;
         t->slot[c * t->tiles + i] = s;
         slots[s].used = C[c].now - 1;
     }
@@ -200,7 +343,6 @@ texture *texture_new(int w, int h, int scale) {
 }
 
 texture *texture_map(const char *path) {
-    static const uint32_t size[7] = {0, 4, 64 + N / 2, 1024 + N, N * 4, N * 2, N * 3};
     struct stat st;
     texture *t = calloc(1, sizeof *t);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -216,17 +358,19 @@ texture *texture_map(const char *path) {
     if (rd32(t->map + 16) != tiles || HEAD + (size_t)tiles * 8 > t->map_len) goto fail;
     for (uint32_t i = 0; i < tiles; i++) {
         uint32_t off = rd32(t->map + HEAD + i * 8), kind = rd32(t->map + HEAD + i * 8 + 4);
-        if (kind > 6 || off > t->map_len || size[kind] > t->map_len - off) goto fail;
+        if (kind > 6 || off > t->map_len || bytes_of[kind] > t->map_len - off) goto fail;
     }
     t->tiles = tiles;
     t->slot = malloc(CACHES * tiles * sizeof *t->slot);
-    if (!t->slot) goto fail;
+    t->asked = calloc(tiles, 1);
+    if (!t->slot || !t->asked) goto fail;
     memset(t->slot, 255, CACHES * tiles * sizeof *t->slot);
     close(fd);
     return t;
 fail:
     if (fd >= 0) close(fd);
     if (t && t->map) munmap((void *)t->map, t->map_len);
+    if (t) { free(t->slot); free(t->asked); }
     free(t);
     return NULL;
 }
@@ -347,7 +491,9 @@ void texture_free(texture *t) {
         slot_t *slot = &C[k / nslots].slots[k % nslots];
         if (slot->t == t) slot->t = NULL;
     }
+    if (t->asked) forget_asked(t);
     if (t->map) munmap((void *)t->map, t->map_len);
+    free(t->asked);
     free(t->slot);
     free(t->mip[0]);
     free(t->mip[1]);

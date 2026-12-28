@@ -19,6 +19,7 @@ typedef struct texture {
     size_t map_len;
     int *slot, tiles;         /* slot per tile, for each of the tile caches in turn */
     uint32_t *mip[2];         /* half and quarter size copies for distant 3D surfaces, or NULL */
+    uint8_t *asked;           /* per tile of a file: the thread that reads from the card has been asked for it */
     int cached;               /* has been in the tile cache */
     int blank;                /* own pixels are all zero; maintained by the renderer */
     int bounded, part[4];     /* bounded: own pixels outside this part (x0, y0, x1, y1) are all zero; as above */
@@ -33,6 +34,7 @@ typedef struct texture {
     uint8_t *filled;          /* per tile: has any piece */
     struct texture *from, *next_grid;
     int sourced;              /* some grid takes pieces from it */
+    unsigned cleared, cleared_before; /* 1 + the last two frames in which it was cleared; maintained by the renderer */
 } texture;
 
 /* A sprite in this colour stands for four black ones, each moved by one pixel: up, down, left and right. */
@@ -58,6 +60,11 @@ typedef struct {
 enum { CACHES = 2 };
 int raster_init(size_t cache_bytes); /* size of each cache */
 void raster_next_frame(void); /* the tile caches choose what to replace by what this frame and the last one used */
+/* A thread that reads art from the card. raster_patience: how many ms of a frame drawing with this cache may wait for it, at
+ * most 1000, before tiles are left out until they arrive. Only for pictures that are drawn again in the next frame. 0: no limit. */
+void raster_start_reader(void);
+void raster_stop_reader(void);
+void raster_patience(int cache, int ms);
 texture *texture_new(int w, int h, int scale);
 texture *texture_map(const char *path);
 void texture_free(texture *t);
@@ -83,5 +90,6 @@ void raster_tri3(const draw_state *s, const vertex *v);
 int raster_covers(const draw_state *s, const vertex *v, int n, int r0, int r1);
 /* Write one depth value over the pixels raster_poly would draw. */
 void raster_fill_depth(const draw_state *s, const vertex *v, int n, float z);
-extern unsigned raster_tile_loads, raster_tiles_used; /* used: counted once per frame, and again for each load */
+/* used: counted once per frame, and again for each load; late: left out at first; absent: every time one was left out */
+extern unsigned raster_tile_loads, raster_tiles_used, raster_tiles_late, raster_tiles_absent;
 #endif

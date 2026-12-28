@@ -1,5 +1,5 @@
 #!/bin/sh
-# Started by launch.sh from the game's folder; output goes to log.txt
+# Started by launch.sh from the game's folder; output goes to log.txt when the game ends
 app=$PWD
 echo "kernel $(uname -r); $(grep MemAvailable /proc/meminfo)"
 unset LD_PRELOAD LD_LIBRARY_PATH
@@ -41,7 +41,23 @@ zram=
 # rest pushes other code out of memory. Pieces of 32 KB take 2 ms.
 ahead=/sys/block/mmcblk0/queue/read_ahead_kb
 ahead_old=$(cat $ahead 2> /dev/null)
+# Linux starts to make room only when almost nothing is left, and then the game itself has to wait for the card. Start a
+# megabyte earlier, in the background.
+early=/proc/sys/vm/watermark_scale_factor
+early_old=$(cat $early 2> /dev/null)
+# The game, its artwork and its sound are read from the card at the same time. Linux may serve one of them for a tenth of a
+# second before the next gets its turn. Let them take turns.
+turns=/sys/block/mmcblk0/queue/scheduler
+turns_old=$(sed -n 's/.*\[\(.*\)\].*/\1/p' $turns 2> /dev/null)
+batch=/sys/block/mmcblk0/queue/iosched/fifo_batch
+batch_old=
 undo() {
+    [ -n "$batch_old" ] && echo "$batch_old" > $batch
+    batch_old=
+    [ -n "$turns_old" ] && echo "$turns_old" > $turns
+    turns_old=
+    [ -n "$early_old" ] && echo "$early_old" > $early
+    early_old=
     [ -n "$ahead_old" ] && echo "$ahead_old" > $ahead
     ahead_old=
     [ -e /sys/class/gpio/gpio48/value ] && echo 1 > /sys/class/gpio/gpio48/value # vibration off
@@ -53,6 +69,13 @@ undo() {
 trap undo EXIT
 trap 'exit 143' INT TERM HUP
 [ -n "$old" ] && echo 20 > $vm
+[ -n "$early_old" ] && echo 100 > $early
+turns_all=$(cat $turns 2> /dev/null)
+for way in deadline noop; do
+    case " $turns_all " in *[\ \[]$way[\ \]]*) [ -n "$turns_old" ] && echo $way > $turns; break ;; esac
+done
+batch_old=$(cat $batch 2> /dev/null)
+[ -n "$batch_old" ] && echo 1 > $batch
 if [ ! -e /sys/block/zram0 ]; then modprobe zram 2> /dev/null; fi
 if [ -e /sys/block/zram0/disksize ] && ! grep -q zram0 /proc/swaps && [ "$(cat /sys/block/zram0/disksize)" = 0 ]; then
     echo 25165824 > /sys/block/zram0/disksize && mkswap /dev/zram0 > /dev/null 2>&1 && swapon -p 100 /dev/zram0 2> /dev/null && zram=1
@@ -67,7 +90,7 @@ exe=$1
 shift
 cat "$@" art/Content/Graphics/Atlases/Gameplay0.mtx > /dev/null 2>&1 &
 [ -n "$ahead_old" ] && echo 32 > $ahead
-echo "card reads: $ahead_old KB -> $(cat $ahead 2> /dev/null) KB; kept free: $(cat /proc/sys/vm/min_free_kbytes) KB; $(grep -E '^(MemFree|Cached):' /proc/meminfo | tr -s ' \n' ' ')"
+echo "card reads: $ahead_old KB -> $(cat $ahead 2> /dev/null) KB; kept free: $(cat /proc/sys/vm/min_free_kbytes) KB, room made at $early_old -> $(cat $early 2> /dev/null); turns: $turns_all -> $(cat $turns 2> /dev/null) $(cat $batch 2> /dev/null); $(grep -E '^(MemFree|Cached):' /proc/meminfo | tr -s ' \n' ' ')"
 export MONO_LOG_LEVEL=info MONO_LOG_MASK=gc # memory clean-ups, for the log: only those that stop the game for 20 ms or more
 {
     "$app/runtime/bin/ld-linux-armhf.so.3" --library-path "$app/runtime/bin" "$app/runtime/bin/mono-sgen" "$exe"

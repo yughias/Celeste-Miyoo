@@ -88,7 +88,7 @@ mkdir "$code"
 cp "$game/FNA.dll" "$code/"
 python3 tools/patch_loader.py "$game/Celeste.exe" "$code/Celeste.exe"
 compile() { mono "$work/compiler/mcs.exe" -noconfig -nostdlib -optimize+ -r:"$runtime/lib/mscorlib.dll" -r:"$runtime/lib/System.dll" -r:"$runtime/lib/System.Core.dll" "$@"; }
-compile -target:library -out:"$code/MiyooHelper.dll" -r:"$code/Celeste.exe" -r:"$code/FNA.dll" runtime/MiyooHelper.cs runtime/MiyooTiles.cs runtime/MiyooView.cs runtime/MiyooWater.cs runtime/MiyooTentacles.cs
+compile -target:library -out:"$code/MiyooHelper.dll" -r:"$code/Celeste.exe" -r:"$code/FNA.dll" runtime/Miyoo{Helper,Time,Tiles,View,Water,Tentacles}.cs
 compile -out:"$work/patch_game.exe" -r:"$work/compiler/Mono.Cecil.dll" tools/patch_game.cs
 mono "$work/patch_game.exe" "$code/Celeste.exe" "$code/MiyooHelper.dll" "$work/patched.exe"
 mv "$work/patched.exe" "$code/Celeste.exe"

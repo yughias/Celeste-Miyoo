@@ -64,9 +64,27 @@ What made the difference:
 
 Optimisations should help the whole game, not single rooms or chapters.
 
+Freezes, after a log of chapter 7. On the device, entering the chapter went from 7.6 to 1.7 s and stops of half a second or more from 22 to 14; shorter ones stayed as they were:
+
+- A level that was over stayed in memory, so entering a chapter a second time kept two of them, and some 25 MB went to the card. Finished timers wait in lists (`Tween.cached`, `Alarm.cached`, `Wiggler.cache`) and still point to what they did last. These lists are now emptied between scenes, and `MiyooMaps.Between` takes the scenery out of a level that is over and cleans up memory once, where a loading screen follows. The log shows it as `CLEAN-UP`.
+- `SmallerGrids` in `tools/patch_game.cs`: maps are kept in blocks of 25x25 squares instead of 50x50, and only where there is something. Calculated from the maps, chapter 7 goes from 10.9 to 7.0 MB, chapter 6 from 6.8 to 4.3 MB.
+- Some freezes of about a second came with one or two reads and 9 KB written, which is about what writing a piece of the log takes. The log now stays in memory until the game ends.
+- `watermark_scale_factor` 10 to 100: Linux starts to make room about a megabyte earlier, in the background.
+- `MEMORY` lines in the log say every minute or so what takes up memory.
+
+Stops while playing, after the log of that build. They matter most, as they kill the character. With all of this, in 8 minutes of chapter 7 three frames took 80 ms or more while the player steered, the longest 135 ms; 9 of 18,600 pictures were incomplete, and memory for objects stayed below 31 MB:
+
+- After a stop, `Game.Tick` in FNA makes up for up to half a second: 30 steps in a row without a picture, so the character ran on blindly. `MiyooTime.Skip` leaves out the rest, so the game goes on from where it stopped. The limit follows the last nine pictures (one step more than the middle one needed, at least 3 and at most 12), so a place that is slow all the time still runs at full speed, down to five pictures per second.
+- A button pressed and let go between two steps was lost, as only its state at that moment was reported. `runtime/sdl2_min.c` now reports one change per button and step, and keeps one tap (`tests/input_test.c`).
+- At the end of a run, 29 of the 50 MB of objects belonged to rooms already left: Mono cleans up only after 16 MB more. Meanwhile Linux moved other memory to the card, and stops of 0.3 to 1.4 s came with that. `MiyooTime.Made` cleans up whenever a room is made: everything after a death, and on the way to the next room only the new objects, or everything once 8 MB have come together. The log shows it as `ROOM`.
+- Art that is not in memory is read by a second thread (`there` in `runtime/raster.c`). While the player steers the character, drawing waits for it for at most 20 ms per frame and then leaves the tile out until it is there. Only in pictures that are drawn again in every frame (cleared in this frame and the last one); others are always complete. In menus, during a room change and for 40 steps after it, drawing waits for up to a second: before that, nine out of ten late tiles were seen there, where a longer picture does no harm. The log counts late tiles as `late` and the pictures without them as `incomplete`. `tests/card_test.c` draws with a slow stand-in for the card.
+- One new object, such as each picture of the trail behind a dash, made the game sort up to 3,000 objects. `MiyooTime.Sort` only puts the new ones in place.
+- Artwork, sound and the game read from the card at the same time, and Linux may let one of them wait for the others. `start.sh` selects the `deadline` or `noop` scheduler while the game runs (`deadline` was already in use on Onion OS) and lets the readers take turns after every request.
+- `SLOW` lines in the log say where the game was (`play` only while the player steers, `room change`, `just arrived`, `no player` after a death, ...), and `game-making` in `profile.txt` counts what runs while a room is made.
+
 What remains or did not work:
 
-- Freezes that remain (0.1 to 1.1 s, one of 3 s on entering a chapter) come with 20 to 450 card reads: data loaded for the first time and code that Linux dropped.
+- Data loaded for the first time and code that Linux dropped are still read by the thread that needs them, and the card sometimes stops by itself: one stop of 257 ms had two reads, and during one of 1.6 s with six reads the sound player, another program, waited 2 s for a single read.
 - Mono still translates some functions on first use. `--aot=full` and `hybrid` do not help.
 - Locking the game's code in memory, and reading back lists of recently used pages, caused longer freezes.
 
@@ -113,7 +131,7 @@ Distortion, colour grading, fog, blending between the two mountain textures, and
 The zip puts the game in `Roms/PORTS/Games/Celeste`, a shortcut in `Shortcuts/Action` and an icon, made from the user's copy, in `Imgs`.
 Saves from the earlier place, `App/Celeste/home`, are copied at the first start.
 
-`tests/run.sh` covers the renderer and the sound player. The C# tests (`LoopsTest`, `TilesTest`, `WaterTest`, `TentaclesTest`, `FnaTest`, `GcTest`) are run by hand with Mono.
+`tests/run.sh` covers the renderer, the buttons and the sound player. The C# tests (`LoopsTest`, `TilesTest`, `WaterTest`, `TentaclesTest`, `TimeTest`, `FnaTest`, `GcTest`) are run by hand with Mono.
 
 ## Prior art
 

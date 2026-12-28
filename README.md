@@ -95,7 +95,7 @@ Create an empty file with one of these names in `Roms/PORTS/Games/Celeste`:
 | `hide_fps.txt` | Hides the frame counter in the top black bar |
 | `no_sound.txt` | Plays without sound |
 
-If something goes wrong, `log.txt` in the same folder says what happened during the last run.
+If something goes wrong, `log.txt` in the same folder says what happened during the last run. It is written when the game ends; if the device was switched off instead, there is no log of that run.
 
 ## How it works
 

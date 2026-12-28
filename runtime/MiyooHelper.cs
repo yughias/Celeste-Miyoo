@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.Serialization;
 using Celeste;
+using Monocle;
 
 // Called from the packaged copy of the game, where tools/patch_game.cs adds the calls.
 // The game loads every map at start and keeps them all. The Miyoo has no room for that: here each map keeps only its
@@ -52,6 +53,38 @@ public static class MiyooMaps
                 return rooms[i];
             }
         return null;
+    }
+
+    // Between two scenes, after the first has ended. Something may still point to a level that is over, and its scenery is
+    // several megabytes, so take that out. Then clean up, but only where a loading screen follows: the next level needs
+    // the room, and what does not fit goes to the slow card.
+    public static void Between(Scene from, Scene to)
+    {
+        var level = from as Level;
+        bool over = level != null && (to is LevelExit || to is LevelEnter || to is LevelLoader || to is OverworldLoader);
+        if (over)
+        {
+            if (level.SolidTiles != null)
+            {
+                Empty(level.SolidTiles.Tiles);
+                if (level.SolidTiles.Grid != null) level.SolidTiles.Grid.Data = null;
+            }
+            if (level.BgTiles != null) Empty(level.BgTiles.Tiles);
+            Empty(level.FgTilesLightMask);
+            level.SolidsData = level.BgData = null;
+        }
+        if (!over && !(to is LevelLoader && !(from is LevelExit))) return;
+        var clock = Stopwatch.StartNew();
+        long before = GC.GetTotalMemory(false);
+        GC.Collect();
+        Console.WriteLine("CLEAN-UP before " + to.GetType().Name + ": " + before / 1024 + " KB -> " + GC.GetTotalMemory(false) / 1024 + " KB in " + clock.ElapsedMilliseconds + " ms");
+    }
+
+    static void Empty(TileGrid grid)
+    {
+        if (grid == null) return;
+        MiyooTiles.Changed(grid);
+        grid.Tiles = null;
     }
 
     static void Drop(MapData map)

@@ -23,7 +23,25 @@ typedef struct { int32_t type, a, b; } bind;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static event queue[QUEUE];
 static int queued;
-static volatile int32_t buttons, triggers;
+/* The game asks for the state of every button once per step. A button that is pressed and let go again while the game stands
+ * still would never be seen, so each step is told at most one change per button, and the next one the next change. Of many
+ * taps during a long stop only one is kept: the others were not meant for what happens now. */
+enum { L2 = 15, R2, INPUTS, LATER = 2 };
+static uint8_t told[INPUTS], down[INPUTS]; /* what the game knows; what is true */
+static int32_t later[INPUTS];              /* changes it has not been told yet */
+static void press(int b, int on) {         /* only the input thread */
+    int32_t n = __atomic_load_n(&later[b], __ATOMIC_RELAXED);
+    if (down[b] == on) return;
+    down[b] = on;
+    while (!__atomic_compare_exchange_n(&later[b], &n, n < LATER ? n + 1 : n - 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {} /* too many: leave out two */
+}
+static int state(int b) {                  /* only the game thread */
+    if (__atomic_load_n(&later[b], __ATOMIC_RELAXED) > 0) {
+        __atomic_fetch_sub(&later[b], 1, __ATOMIC_RELAXED);
+        told[b] ^= 1;
+    }
+    return told[b];
+}
 static int started;
 static char handle[64];
 
@@ -103,22 +121,13 @@ static void *force_quit(void *arg) {
 static void *read_input(void *arg) {
     static const struct { uint16_t key; int8_t button; } map[] = {
         {KEY_LEFTCTRL, 0}, {KEY_SPACE, 1}, {KEY_LEFTALT, 2}, {KEY_LEFTSHIFT, 3}, {KEY_RIGHTCTRL, 4}, {KEY_ENTER, 6},
-        {KEY_E, 9}, {KEY_T, 10}, {KEY_UP, 11}, {KEY_DOWN, 12}, {KEY_LEFT, 13}, {KEY_RIGHT, 14}};
+        {KEY_E, 9}, {KEY_T, 10}, {KEY_UP, 11}, {KEY_DOWN, 12}, {KEY_LEFT, 13}, {KEY_RIGHT, 14}, {KEY_TAB, L2}, {KEY_BACKSPACE, R2}};
     static volatile int menu;
     struct input_event e;
     int fd = (int)(intptr_t)arg;
     while (read(fd, &e, sizeof e) == sizeof e) {
         if (e.type != EV_KEY || e.value == 2) continue;
-        for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
-            if (map[i].key == e.code) {
-                if (e.value) __sync_fetch_and_or(&buttons, 1 << map[i].button);
-                else __sync_fetch_and_and(&buttons, ~(1 << map[i].button));
-            }
-        if (e.code == KEY_TAB || e.code == KEY_BACKSPACE) {
-            int bit = e.code == KEY_TAB ? 1 : 2;
-            if (e.value) __sync_fetch_and_or(&triggers, bit);
-            else __sync_fetch_and_and(&triggers, ~bit);
-        }
+        for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if (map[i].key == e.code) press(map[i].button, e.value != 0);
         if (e.code == KEY_ESC) {
             pthread_t t;
             if (e.value && !menu && !pthread_create(&t, NULL, force_quit, (void *)&menu)) { pthread_detach(t); push(QUIT, 0, 0); }
@@ -252,8 +261,8 @@ API int SDL_JoystickInstanceID(void *j) { (void)j; return 0; }
 API int SDL_JoystickGetType(void *j) { (void)j; return 1; }
 API uint16_t SDL_JoystickGetVendor(void *j) { (void)j; return 0x045e; }
 API uint16_t SDL_JoystickGetProduct(void *j) { (void)j; return 0x028e; }
-API uint8_t SDL_GameControllerGetButton(void *c, int b) { (void)c; return b >= 0 && b < 15 && buttons >> b & 1; }
-API int16_t SDL_GameControllerGetAxis(void *c, int a) { (void)c; return (a == 4 && triggers & 1) || (a == 5 && triggers & 2) ? 32767 : 0; }
+API uint8_t SDL_GameControllerGetButton(void *c, int b) { (void)c; return b >= 0 && b < L2 ? state(b) : 0; }
+API int16_t SDL_GameControllerGetAxis(void *c, int a) { (void)c; return (a == 4 || a == 5) && state(a == 4 ? L2 : R2) ? 32767 : 0; }
 API bind SDL_GameControllerGetBindForButton(void *c, int b) {
     (void)c;
     return (bind){(b >= 0 && b <= 4) || b == 6 || (b >= 9 && b <= 14), b, 0};

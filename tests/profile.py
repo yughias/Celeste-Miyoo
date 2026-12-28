@@ -44,7 +44,7 @@ for line in open(sys.argv[1]):
     total[thread] += n
     lines[thread, label] += n
 for thread in total:
-    print(f"== {thread}: {total[thread]} samples" + (", in the C library, by caller" if thread.endswith("-from") else ", right after a slow frame" if thread.endswith("-slow") else ""))
+    print(f"== {thread}: {total[thread]} samples" + (", in the C library, by caller" if thread.endswith("-from") else ", right after a slow frame" if thread.endswith("-slow") else ", while a room is made" if thread.endswith("-making") else ""))
     for (t, label), n in lines.most_common():
         if t == thread and n * 1000 > total[thread] * 2:
             print(f"{n * 100 / total[thread]:5.1f}%  {label}")

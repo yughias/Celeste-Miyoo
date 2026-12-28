@@ -56,6 +56,7 @@ public static class MiyooTiles
         known.Remove(grid);
         Discard(p.Ready);
         p.Ready = null;
+        p.Tiles = null;
     }
 
     // In place of TileGrid.RenderAt. False: let the game draw it.
