@@ -10,7 +10,7 @@ This is an unofficial project, not connected with or endorsed by the makers of C
 
 ## Status
 
-Playable, with sound, vibration and saves. In chapter 3, measured on the device, most frames take 17 to 24 ms.
+Playable, with sound, vibration and saves. Played by hand on the device up to the Summit (chapter 7).
 
 Known limits:
 
@@ -18,7 +18,7 @@ Known limits:
 - The 3D mountain in the chapter menu moves less smoothly than the levels
 - Some visual effects are missing or simpler: distortion, colour grading and fog, among others
 - Sound is close to the original but not identical, mainly in the reverb
-- Only part of the game has been played through on the device so far
+- What comes after the Summit, and the B-sides and C-sides, have not been tested yet
 
 ## What you need
 
@@ -36,8 +36,11 @@ An x86 computer is needed for sound. On ARM computers the build works, but witho
 ## Build
 
 ```sh
-./build.sh /path/to/Celeste
+./build.sh /path/to/Celeste --audio-24khz --audio-mono
 ```
+
+The two audio options are recommended: the sound files take 252 MB on the card instead of 641 MB, and there is less to read from
+it while playing. Leave them out for full quality with headphones.
 
 On Windows, run it inside WSL. Your drives are under `/mnt`, for example `/mnt/c/Users/you/Downloads/celeste`.
 
@@ -49,8 +52,8 @@ The result is `dist/celeste-miyoo.zip`. It contains files from your copy of the 
 | Option | Effect |
 |---|---|
 | `--language NAME` | Adds a language to English, for example `Italian`. `all` adds every language and uses more memory |
-| `--audio-24khz` | Smaller sound files, slightly duller |
-| `--audio-mono` | Halves the sound files. The Miyoo's speaker is mono, so only headphones show the difference |
+| `--audio-24khz` | Recommended. Smaller sound files, slightly duller |
+| `--audio-mono` | Recommended. Halves the sound files. The Miyoo's speaker is mono, so only headphones show the difference |
 | `--no-audio` | Leaves the sound out |
 | `--keep-downloads` | Keeps the tools in `downloads/` for the next build |
 
@@ -61,7 +64,7 @@ Size of the sound files on the card:
 | none | 641 MB |
 | `--audio-24khz` | 481 MB |
 | `--audio-mono` | 335 MB |
-| both | 252 MB |
+| both (recommended) | 252 MB |
 
 ## Install
 

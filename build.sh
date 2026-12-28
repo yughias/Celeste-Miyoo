@@ -4,9 +4,10 @@
 # installs nothing, and removes it all at the end. Your copy of the game is only read, and none of it is run.
 # Makes dist/celeste-miyoo.zip: extract it onto the root of the Onion SD card, then run "Import ports" in the Ports list
 # once. It contains files from your copy of the game, so keep it for yourself.
+# Recommended: ./build.sh /path/to/your/Celeste --audio-24khz --audio-mono
 #   --language NAME     add a language to English, for example Italian or "Brazilian Portuguese", or all of them: all
 #   --audio-24khz       smaller sound files, slightly duller (640 MB become about 480)
-#   --audio-mono        half the size again; the Miyoo's speaker is mono, so only headphones show it (both: about 270 MB)
+#   --audio-mono        half the size again; the Miyoo's speaker is mono, so only headphones show it (both: about 250 MB)
 #   --no-audio          leave the sound out
 #   --keep-downloads    keep the downloaded files in downloads/ for the next build
 set -euo pipefail
